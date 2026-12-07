@@ -1,0 +1,6 @@
+{
+  "name": "KinoForge Studio",
+  "description": "Cross-platform creative video, audio, and AI enhancement studio with multitrack timeline, real-time color grading, background segmentation, and multi-format export.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
