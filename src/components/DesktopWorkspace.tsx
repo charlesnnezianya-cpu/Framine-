@@ -24,6 +24,7 @@ import {
   MediaAsset,
   StudioProject,
   TimelineClip,
+  Track,
   TrackType,
 } from '../types/studio';
 import { PreviewQuality, VideoPreview } from './VideoPreview';
@@ -77,6 +78,8 @@ interface DesktopWorkspaceProps {
   onToggleSnap: () => void;
   onAddTrack: (type: TrackType) => void;
   onRemoveTrack: (trackId: string) => void;
+  onUpdateTrack?: (trackId: string, updater: (t: Track) => Track) => void;
+  onUpdateTrackClips?: (trackId: string, updater: (c: TimelineClip) => TimelineClip, recordHistory?: boolean) => void;
   onToggleTrackLock: (trackId: string) => void;
   onToggleTrackHide: (trackId: string) => void;
   onToggleTrackMute: (trackId: string) => void;
@@ -129,6 +132,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onToggleSnap,
   onAddTrack,
   onRemoveTrack,
+  onUpdateTrack,
+  onUpdateTrackClips,
   onToggleTrackLock,
   onToggleTrackHide,
   onToggleTrackMute,
@@ -1013,6 +1018,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           onToggleSnap={onToggleSnap}
           onAddTrack={onAddTrack}
           onRemoveTrack={onRemoveTrack}
+          onUpdateTrack={onUpdateTrack}
+          onUpdateTrackClips={onUpdateTrackClips}
+          onImportFiles={onImportFiles}
           onToggleTrackLock={onToggleTrackLock}
           onToggleTrackHide={onToggleTrackHide}
           onToggleTrackMute={onToggleTrackMute}

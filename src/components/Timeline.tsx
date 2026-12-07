@@ -1,30 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  Clipboard,
-  Copy,
-  Crop,
-  Eye,
-  EyeOff,
   Film,
   Layers,
-  Lock,
-  Magnet,
-  Maximize2,
-  MoreHorizontal,
-  MousePointer2,
   Music,
   Plus,
   Redo2,
   Scissors,
-  Slice,
   Trash2,
   Undo2,
-  Unlock,
   Upload,
   Volume2,
-  VolumeX,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -49,6 +34,8 @@ interface TimelineProps {
   onSeek: (time: number) => void;
   onSelectClips: (ids: string[]) => void;
   onUpdateClip: (clipId: string, updater: (c: TimelineClip) => TimelineClip, recordHistory?: boolean) => void;
+  onUpdateTrack?: (trackId: string, updater: (t: Track) => Track) => void;
+  onUpdateTrackClips?: (trackId: string, updater: (c: TimelineClip) => TimelineClip, recordHistory?: boolean) => void;
   onSplitAtPlayhead: () => void;
   onSplitClipAtTime?: (clipId: string, splitTime: number) => void;
   onTrimLeftToPlayhead: () => void;
@@ -65,9 +52,10 @@ interface TimelineProps {
   onToggleSnap: () => void;
   onAddTrack: (type: TrackType) => void;
   onRemoveTrack?: (trackId: string) => void;
-  onToggleTrackLock: (trackId: string) => void;
-  onToggleTrackHide: (trackId: string) => void;
-  onToggleTrackMute: (trackId: string) => void;
+  onToggleTrackLock?: (trackId: string) => void;
+  onToggleTrackHide?: (trackId: string) => void;
+  onToggleTrackMute?: (trackId: string) => void;
+  onImportFiles?: (files: FileList | File[]) => void;
   onTriggerImportMedia?: () => void;
   onOpenAudioStudio?: () => void;
 }
@@ -93,6 +81,8 @@ export const Timeline: React.FC<TimelineProps> = ({
   onSeek,
   onSelectClips,
   onUpdateClip,
+  onUpdateTrack,
+  onUpdateTrackClips,
   onSplitAtPlayhead,
   onSplitClipAtTime,
   onTrimLeftToPlayhead,
@@ -112,25 +102,28 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleTrackLock,
   onToggleTrackHide,
   onToggleTrackMute,
+  onImportFiles,
   onTriggerImportMedia,
   onOpenAudioStudio,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
-  const [multiSelectMode, setMultiSelectMode] = useState(false);
-  const [toolMode, setToolMode] = useState<TimelineToolMode>('select');
-  const [moreOpen, setMoreOpen] = useState(false);
+  const mediaInputRef = useRef<HTMLInputElement>(null);
+  const audioInputRef = useRef<HTMLInputElement>(null);
+
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(tracks[0]?.id ?? null);
+  const [trackSettings, setTrackSettings] = useState<Record<string, { opacity?: number; volume?: number }>>({});
+  const multiSelectMode = false;
+  const [toolMode] = useState<TimelineToolMode>('select');
 
   useEffect(() => {
-    if (!moreOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [moreOpen]);
+    if (tracks.length === 0) {
+      if (selectedTrackId !== null) setSelectedTrackId(null);
+      return;
+    }
+    if (!selectedTrackId || !tracks.some((t) => t.id === selectedTrackId)) {
+      setSelectedTrackId(tracks[0].id);
+    }
+  }, [tracks, selectedTrackId]);
 
   const maxClipEnd = clips.length > 0 ? Math.max(...clips.map((c) => c.startTime + c.duration)) : 20;
   const totalTimelineSec = Math.max(30, Math.ceil(maxClipEnd + 15));
@@ -323,286 +316,318 @@ export const Timeline: React.FC<TimelineProps> = ({
     ticks.push(s);
   }
 
+  // Selected Track calculation & controls
+  const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? null;
+  const selectedTrackCategory = selectedTrack ? normalizeTrackCategory(selectedTrack.type) : null;
+  const isSelectedAudioTrack = selectedTrackCategory === 'audio';
+  const selectedTrackClips = selectedTrack ? clips.filter((c) => c.trackId === selectedTrack.id) : [];
+
+  // Check if pure image track (all clips are images, no audio)
+  const isPureImageTrack =
+    selectedTrackClips.length > 0 &&
+    selectedTrackClips.every((c) => {
+      const asset = assets.find((a) => a.id === c.assetId);
+      return asset?.type === 'image';
+    });
+
+  const showOpacityControl = Boolean(selectedTrack && !isSelectedAudioTrack);
+  const showVolumeControl = Boolean(selectedTrack && (isSelectedAudioTrack || !isPureImageTrack));
+
+  // Opacity: prefer local trackSettings, then track.opacity, then clip opacity, then 1.0
+  const currentOpacity =
+    (selectedTrack && trackSettings[selectedTrack.id]?.opacity !== undefined)
+      ? trackSettings[selectedTrack.id]!.opacity!
+      : (selectedTrack?.opacity !== undefined)
+      ? selectedTrack.opacity
+      : (selectedTrackClips[0]?.transform.opacity !== undefined)
+      ? selectedTrackClips[0].transform.opacity
+      : 1.0;
+
+  // Volume: prefer local trackSettings, then track.volume, then clip volume, then 1.0
+  const currentVolume =
+    (selectedTrack && trackSettings[selectedTrack.id]?.volume !== undefined)
+      ? trackSettings[selectedTrack.id]!.volume!
+      : (selectedTrack?.volume !== undefined)
+      ? selectedTrack.volume
+      : (selectedTrackClips[0]?.volume !== undefined)
+      ? selectedTrackClips[0].volume
+      : 1.0;
+
+  const handleOpacityChange = (val: number) => {
+    if (!selectedTrack) return;
+    const clamped = Math.max(0, Math.min(1, val));
+    setTrackSettings((prev) => ({
+      ...prev,
+      [selectedTrack.id]: {
+        ...prev[selectedTrack.id],
+        opacity: clamped,
+      },
+    }));
+    if (onUpdateTrack) {
+      onUpdateTrack(selectedTrack.id, (t) => ({ ...t, opacity: clamped }));
+    }
+    if (onUpdateTrackClips) {
+      onUpdateTrackClips(
+        selectedTrack.id,
+        (c) => ({
+          ...c,
+          transform: { ...c.transform, opacity: clamped },
+        }),
+        true
+      );
+    } else if (onUpdateClip) {
+      for (const c of selectedTrackClips) {
+        onUpdateClip(
+          c.id,
+          (old) => ({
+            ...old,
+            transform: { ...old.transform, opacity: clamped },
+          }),
+          true
+        );
+      }
+    }
+  };
+
+  const handleVolumeChange = (val: number) => {
+    if (!selectedTrack) return;
+    const maxVal = isSelectedAudioTrack ? 2 : 1;
+    const clamped = Math.max(0, Math.min(maxVal, val));
+    setTrackSettings((prev) => ({
+      ...prev,
+      [selectedTrack.id]: {
+        ...prev[selectedTrack.id],
+        volume: clamped,
+      },
+    }));
+    if (onUpdateTrack) {
+      onUpdateTrack(selectedTrack.id, (t) => ({ ...t, volume: clamped }));
+    }
+    if (onUpdateTrackClips) {
+      onUpdateTrackClips(
+        selectedTrack.id,
+        (c) => ({
+          ...c,
+          volume: clamped,
+        }),
+        true
+      );
+    } else if (onUpdateClip) {
+      for (const c of selectedTrackClips) {
+        onUpdateClip(
+          c.id,
+          (old) => ({
+            ...old,
+            volume: clamped,
+          }),
+          true
+        );
+      }
+    }
+  };
+
+  const handleDeleteSelectedTrack = (trackId: string) => {
+    if (!onRemoveTrack) return;
+    const currentIndex = tracks.findIndex((t) => t.id === trackId);
+    const remaining = tracks.filter((t) => t.id !== trackId);
+    if (remaining.length > 0) {
+      const nextIdx = Math.min(currentIndex, remaining.length - 1);
+      setSelectedTrackId(remaining[nextIdx].id);
+    } else {
+      setSelectedTrackId(null);
+    }
+    onRemoveTrack(trackId);
+  };
+
   return (
     <div className="flex flex-col h-full bg-[#090C11] border-t border-[#18202D] select-none">
-      {/* Simplified Timeline Editing Toolbar */}
-      <div className="h-9 shrink-0 flex items-center justify-between gap-2 px-3 border-b border-[#161D2A] bg-[#0D1118] relative">
-        {/* Left: Primary Frequent Controls + Secondary More Menu */}
-        <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto">
+      {/* Hidden file inputs for Add Media (+) and Add Audio (+) */}
+      <input
+        ref={mediaInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            if (onImportFiles) onImportFiles(e.target.files);
+            else if (onTriggerImportMedia) onTriggerImportMedia();
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={audioInputRef}
+        type="file"
+        multiple
+        accept="audio/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            if (onImportFiles) onImportFiles(e.target.files);
+            else if (onTriggerImportMedia) onTriggerImportMedia();
+            e.target.value = '';
+          }
+        }}
+      />
+
+      {/* Redesigned Horizontal Timeline Toolbar & Shared Track Controls */}
+      <div className="min-h-[42px] shrink-0 flex items-center justify-between gap-3 px-3 border-b border-[#161D2A] bg-[#0D1118] overflow-x-auto">
+        {/* Left: 7 Toolbar Controls arranged in specified order */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* 1. Split */}
           <button
             type="button"
-            onClick={() => setToolMode('select')}
-            title="Select & move clips"
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
-              toolMode === 'select'
-                ? 'bg-[#1D283A] text-white'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-[#151C28]'
-            }`}
-          >
-            <MousePointer2 className="w-3 h-3" />
-            <span>Select</span>
-          </button>
-
-          {toolMode === 'razor' && (
-            <button
-              type="button"
-              onClick={() => setToolMode('select')}
-              title="Razor split active — click to switch back to Select"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1D9BF0]/20 border border-[#38BDF8]/50 text-[#7DD3FC] text-[11px] font-medium whitespace-nowrap shrink-0"
-            >
-              <Slice className="w-3 h-3" />
-              <span>Razor</span>
-            </button>
-          )}
-
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              title="Undo (Ctrl+Z)"
-              disabled={!canUndo}
-              onClick={onUndo}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192130] disabled:opacity-30 transition-colors"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="Redo (Ctrl+Y)"
-              disabled={!canRedo}
-              onClick={onRedo}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192130] disabled:opacity-30 transition-colors"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div className="w-px h-4 bg-[#1E2635] shrink-0" />
-
-          <button
-            type="button"
-            title="Split clip at playhead (S)"
+            title="Split selected clip at playhead (S)"
             onClick={onSplitAtPlayhead}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#141A25] hover:bg-[#1C2535] border border-[#222C3E] text-[11px] font-medium text-slate-100 whitespace-nowrap shrink-0 transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#141A25] hover:bg-[#1D2738] border border-[#222C3E] hover:border-[#38BDF8]/60 text-xs font-medium text-slate-100 whitespace-nowrap transition-colors shadow-sm"
           >
-            <Scissors className="w-3 h-3 text-[#38BDF8]" />
+            <Scissors className="w-3.5 h-3.5 text-[#38BDF8]" />
             <span>Split</span>
           </button>
 
+          {/* 2. Undo */}
           <button
             type="button"
-            title="Cut selected"
-            disabled={!hasSelection}
-            onClick={onCutSelected}
-            className="px-2 py-1 rounded text-[11px] text-slate-300 hover:text-white hover:bg-[#192130] disabled:opacity-30 whitespace-nowrap shrink-0 transition-colors"
+            title="Undo last action (Ctrl+Z)"
+            disabled={!canUndo}
+            onClick={onUndo}
+            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] disabled:opacity-30 transition-colors"
           >
-            Cut
+            <Undo2 className="w-3.5 h-3.5" />
           </button>
 
+          {/* 3. Redo */}
           <button
             type="button"
-            title="Duplicate selected"
-            disabled={!hasSelection}
-            onClick={onDuplicateSelected}
-            className="px-2 py-1 rounded text-[11px] text-slate-300 hover:text-white hover:bg-[#192130] disabled:opacity-30 whitespace-nowrap shrink-0 transition-colors"
+            title="Redo action (Ctrl+Y)"
+            disabled={!canRedo}
+            onClick={onRedo}
+            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] disabled:opacity-30 transition-colors"
           >
-            Duplicate
+            <Redo2 className="w-3.5 h-3.5" />
           </button>
 
+          {/* 4. Timeline Zoom Out */}
           <button
             type="button"
-            title="Delete selected (Del)"
-            disabled={!hasSelection}
-            onClick={onDeleteSelected}
-            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192130] disabled:opacity-30 shrink-0 transition-colors"
+            title="Timeline Zoom Out"
+            onClick={() => onZoomChange(Math.max(15, zoomPxPerSec - 15))}
+            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
           >
-            <Trash2 className="w-3.5 h-3.5" />
+            <ZoomOut className="w-3.5 h-3.5" />
           </button>
 
-          {/* Secondary Actions Overflow Menu */}
-          <div ref={moreMenuRef} className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => setMoreOpen((o) => !o)}
-              title="More timeline actions"
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-medium whitespace-nowrap transition-colors ${
-                moreOpen
-                  ? 'bg-[#1A2232] border-[#38BDF8]/50 text-white'
-                  : 'bg-[#111620] border-[#1E2634] text-slate-300 hover:text-white'
-              }`}
-            >
-              <MoreHorizontal className="w-3.5 h-3.5" />
-              <span>More</span>
-              <ChevronDown className="w-3 h-3 text-slate-400" />
-            </button>
+          {/* 5. Timeline Zoom In */}
+          <button
+            type="button"
+            title="Timeline Zoom In"
+            onClick={() => onZoomChange(Math.min(160, zoomPxPerSec + 15))}
+            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
 
-            {moreOpen && (
-              <div className="fixed sm:absolute left-3 sm:left-0 mt-1.5 w-48 rounded-lg bg-[#10151F] border border-[#242F42] shadow-2xl py-1 z-50 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setToolMode((m) => (m === 'razor' ? 'select' : 'razor'));
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-slate-200 hover:bg-[#192232]"
-                >
-                  <span className="inline-flex items-center gap-2">
-                    <Slice className="w-3.5 h-3.5 text-[#38BDF8]" />
-                    Razor Split Tool
-                  </span>
-                  {toolMode === 'razor' && <Check className="w-3.5 h-3.5 text-[#38BDF8]" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMultiSelectMode((m) => !m);
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center justify-between text-left text-slate-200 hover:bg-[#192232]"
-                >
-                  <span>Multi-Select Clips</span>
-                  {multiSelectMode && <Check className="w-3.5 h-3.5 text-[#38BDF8]" />}
-                </button>
-                <div className="my-1 border-t border-[#1B2332]" />
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    onTrimLeftToPlayhead();
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-[#192232] disabled:opacity-35"
-                >
-                  Trim Start to Playhead
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    onTrimRightToPlayhead();
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-[#192232] disabled:opacity-35"
-                >
-                  Trim End to Playhead
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasSelection}
-                  onClick={() => {
-                    onCopySelected();
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-slate-200 hover:bg-[#192232] disabled:opacity-35"
-                >
-                  <Copy className="w-3.5 h-3.5 text-slate-400" />
-                  Copy Selected
-                </button>
-                <button
-                  type="button"
-                  disabled={!hasClipboard}
-                  onClick={() => {
-                    onPasteAtPlayhead();
-                    setMoreOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-slate-200 hover:bg-[#192232] disabled:opacity-35"
-                >
-                  <Clipboard className="w-3.5 h-3.5 text-slate-400" />
-                  Paste at Playhead
-                </button>
-                {onCropSelected && (
-                  <button
-                    type="button"
-                    disabled={!canCropSelected}
-                    onClick={() => {
-                      onCropSelected();
-                      setMoreOpen(false);
-                    }}
-                    className="w-full px-3 py-1.5 flex items-center gap-2 text-left text-slate-200 hover:bg-[#192232] disabled:opacity-35"
-                  >
-                    <Crop className="w-3.5 h-3.5 text-slate-400" />
-                    Crop Visual Clip
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
+          {/* 6. Add Media (+) */}
+          <button
+            type="button"
+            title="Add Media (Video / Images)"
+            onClick={() => mediaInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 text-[#38BDF8]" />
+            <span>Add Media</span>
+          </button>
+
+          {/* 7. Add Audio (+) */}
+          <button
+            type="button"
+            title="Add Audio"
+            onClick={() => audioInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Add Audio</span>
+          </button>
         </div>
 
-        {/* Right: Snap, Timeline Zoom, Single Overlay & Audio Track Additions */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            title="Snap clips to edges & playhead"
-            onClick={onToggleSnap}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium border whitespace-nowrap transition-colors ${
-              snapEnabled
-                ? 'bg-[#1D9BF0]/15 border-[#38BDF8]/60 text-[#BAE6FD]'
-                : 'bg-[#111620] border-[#1E2634] text-slate-400 hover:text-white'
-            }`}
-          >
-            <Magnet className="w-3 h-3" />
-            <span className="hidden sm:inline">Snap</span>
-          </button>
+        {/* Vertical divider */}
+        <div className="w-px h-5 bg-[#1E2635] shrink-0" />
 
-          <div className="flex items-center gap-1 bg-[#07090D] border border-[#1B2230] rounded px-1.5 py-0.5">
-            <button
-              type="button"
-              onClick={() => onZoomChange(Math.max(15, zoomPxPerSec - 15))}
-              className="p-0.5 text-slate-400 hover:text-white"
-              aria-label="Zoom out timeline"
-            >
-              <ZoomOut className="w-3 h-3" />
-            </button>
-            <input
-              type="range"
-              min={15}
-              max={160}
-              value={zoomPxPerSec}
-              onChange={(e) => onZoomChange(Number(e.target.value))}
-              className="w-12 sm:w-16 studio-slider"
-              aria-label="Timeline zoom"
-            />
-            <button
-              type="button"
-              onClick={() => onZoomChange(Math.min(160, zoomPxPerSec + 15))}
-              className="p-0.5 text-slate-400 hover:text-white"
-              aria-label="Zoom in timeline"
-            >
-              <ZoomIn className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={handleFitZoom}
-              title="Zoom to fit timeline"
-              className="p-0.5 pl-1 border-l border-[#1B2230] text-slate-400 hover:text-white"
-              aria-label="Fit timeline"
-            >
-              <Maximize2 className="w-3 h-3" />
-            </button>
-          </div>
+        {/* Right: Shared Horizontal Selected-Track Control Area */}
+        <div className="flex items-center gap-3 shrink-0 ml-auto">
+          {selectedTrack ? (
+            <div className="flex items-center gap-3 bg-[#0A0D13] border border-[#1C2536] rounded-lg px-3 py-1 shadow-sm">
+              {/* Selected Track Identity */}
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]" />
+                <span className="text-xs font-semibold text-white truncate max-w-[130px]">
+                  {selectedTrack.name}
+                </span>
+                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#121A26] text-[#7DD3FC] border border-[#21354D]">
+                  {isSelectedAudioTrack
+                    ? 'Audio'
+                    : selectedTrackCategory === 'overlay'
+                    ? 'Overlay'
+                    : 'Main Track'}
+                </span>
+              </div>
 
-          <div className="w-px h-4 bg-[#1E2635] hidden md:block" />
+              {/* Opacity Control (Video / Overlay / Image track) */}
+              {showOpacityControl && (
+                <div className="flex items-center gap-1.5 pl-2 border-l border-[#1B2332] shrink-0">
+                  <span className="text-[11px] text-slate-400">Opacity</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(currentOpacity * 100)}
+                    onChange={(e) => handleOpacityChange(Number(e.target.value) / 100)}
+                    className="w-16 studio-slider accent-[#38BDF8]"
+                    aria-label="Track opacity"
+                  />
+                  <span className="text-[11px] font-mono text-slate-200 w-8 text-right tabular-nums">
+                    {Math.round(currentOpacity * 100)}%
+                  </span>
+                </div>
+              )}
 
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onAddTrack('overlay')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#111620] hover:bg-[#192130] border border-[#1E2634] text-[11px] text-slate-200 whitespace-nowrap transition-colors"
-              title="Add Overlay Track"
-            >
-              <Plus className="w-3 h-3 text-[#38BDF8]" />
-              Overlay
-            </button>
-            <button
-              type="button"
-              onClick={() => onAddTrack('audio')}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#111620] hover:bg-[#192130] border border-[#1E2634] text-[11px] text-slate-200 whitespace-nowrap transition-colors"
-              title="Add Audio Track"
-            >
-              <Plus className="w-3 h-3 text-slate-300" />
-              Audio
-            </button>
-          </div>
+              {/* Volume Control (Audio track OR visual track with audio) */}
+              {showVolumeControl && (
+                <div className="flex items-center gap-1.5 pl-2 border-l border-[#1B2332] shrink-0">
+                  <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <input
+                    type="range"
+                    min={0}
+                    max={isSelectedAudioTrack ? 200 : 100}
+                    value={Math.round(currentVolume * 100)}
+                    onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
+                    className="w-16 studio-slider accent-[#38BDF8]"
+                    aria-label="Track volume"
+                  />
+                  <span className="text-[11px] font-mono text-slate-200 w-9 text-right tabular-nums">
+                    {Math.round(currentVolume * 100)}%
+                  </span>
+                </div>
+              )}
+
+              {/* Delete Track Button (immediate delete, no confirmation popup, undoable) */}
+              <div className="pl-2 border-l border-[#1B2332] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSelectedTrack(selectedTrack.id)}
+                  title={`Delete ${selectedTrack.name} and clips`}
+                  className="w-7 h-7 flex items-center justify-center rounded text-rose-400 hover:text-rose-200 hover:bg-rose-950/40 border border-transparent hover:border-rose-800/40 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500 italic px-2">
+              Select a track to adjust properties
+            </div>
+          )}
         </div>
       </div>
 
@@ -622,101 +647,48 @@ export const Timeline: React.FC<TimelineProps> = ({
           </div>
 
           {tracks.map((track) => {
-            const category = normalizeTrackCategory(track.type);
-            const isMainVideo = category === 'video' && track.id === firstVideoTrackId;
-            const rowClips = clips.filter((c) => c.trackId === track.id);
-            const canDeleteEmptyTrack = Boolean(onRemoveTrack && rowClips.length === 0);
-
-            const typeColorClass =
-              category === 'overlay'
-                ? 'text-[#38BDF8]'
-                : isMainVideo
-                ? 'text-[#60A5FA]'
-                : category === 'video'
-                ? 'text-[#93C5FD]'
-                : 'text-slate-300';
-
-            const headerTag =
-              category === 'overlay' ? 'Overlay' : isMainVideo ? 'Main' : category === 'video' ? 'Main' : 'Audio';
+            const isSelected = track.id === selectedTrackId;
 
             return (
               <div
                 key={track.id}
+                onClick={() => setSelectedTrackId(track.id)}
                 className={`${
                   isMobile ? 'h-[58px]' : 'h-[50px]'
-                } px-2.5 border-b border-[#141A24] flex flex-col justify-center gap-0.5 ${
-                  track.locked ? 'bg-[#080A0F]' : ''
+                } px-3 border-b border-[#141A24] flex items-center gap-2.5 cursor-pointer transition-colors ${
+                  isSelected
+                    ? 'bg-[#121B2A] border-l-2 border-l-[#38BDF8]'
+                    : 'bg-[#0B0E14] hover:bg-[#0E131C] border-l-2 border-l-transparent'
                 }`}
+                title={`Select ${track.name}`}
               >
-                <div className="flex items-center justify-between gap-1.5 min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {category === 'overlay' && <Layers className={`w-3 h-3 shrink-0 ${typeColorClass}`} />}
-                    {category === 'video' && <Film className={`w-3 h-3 shrink-0 ${typeColorClass}`} />}
-                    {category === 'audio' && <Music className={`w-3 h-3 shrink-0 ${typeColorClass}`} />}
-                    <span className="text-[11px] font-medium text-slate-200 truncate">
-                      {track.name}
-                    </span>
-                  </div>
-                  {!isMobile && (
-                    <span className="text-[10px] text-slate-500 shrink-0">{headerTag}</span>
-                  )}
-                </div>
+                {/* Track-selection dot */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedTrackId(track.id);
+                  }}
+                  aria-label={`Select ${track.name}`}
+                  className="p-0.5 rounded-full shrink-0 focus:outline-none"
+                >
+                  <span
+                    className={`block w-2.5 h-2.5 rounded-full transition-all ${
+                      isSelected
+                        ? 'bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]'
+                        : 'bg-[#2A3649] hover:bg-slate-400'
+                    }`}
+                  />
+                </button>
 
-                <div className="flex items-center justify-between gap-1">
-                  <div className="flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={() => onToggleTrackLock(track.id)}
-                      title={track.locked ? 'Unlock track' : 'Lock track'}
-                      className={`p-0.5 rounded transition-colors ${
-                        track.locked
-                          ? 'text-[#7DD3FC] bg-[#1D9BF0]/15'
-                          : 'text-slate-500 hover:text-slate-200'
-                      }`}
-                    >
-                      {track.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-                    </button>
-
-                    {category !== 'audio' && (
-                      <button
-                        type="button"
-                        onClick={() => onToggleTrackHide(track.id)}
-                        title={track.hidden ? 'Show track' : 'Hide track'}
-                        className={`p-0.5 rounded transition-colors ${
-                          track.hidden
-                            ? 'text-slate-200 bg-slate-700/40'
-                            : 'text-slate-500 hover:text-slate-200'
-                        }`}
-                      >
-                        {track.hidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onToggleTrackMute(track.id)}
-                      title={track.muted ? 'Unmute track' : 'Mute track'}
-                      className={`p-0.5 rounded transition-colors ${
-                        track.muted
-                          ? 'text-slate-200 bg-slate-700/40'
-                          : 'text-slate-500 hover:text-slate-200'
-                      }`}
-                    >
-                      {track.muted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-                    </button>
-                  </div>
-
-                  {canDeleteEmptyTrack && (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveTrack!(track.id)}
-                      title="Remove empty track"
-                      className="p-0.5 rounded text-slate-600 hover:text-slate-300 transition-colors"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
+                {/* Track name */}
+                <span
+                  className={`text-xs truncate transition-colors ${
+                    isSelected ? 'text-white font-semibold' : 'text-slate-300'
+                  }`}
+                >
+                  {track.name}
+                </span>
               </div>
             );
           })}
@@ -754,16 +726,20 @@ export const Timeline: React.FC<TimelineProps> = ({
               const category = normalizeTrackCategory(track.type);
               const isAudio = category === 'audio';
               const isMainVideo = category === 'video' && track.id === firstVideoTrackId;
+              const isSelected = track.id === selectedTrackId;
 
               return (
                 <div
                   key={track.id}
-                  onClick={() => onSelectClips([])}
+                  onClick={() => {
+                    setSelectedTrackId(track.id);
+                    onSelectClips([]);
+                  }}
                   className={`${
                     isMobile ? 'h-[58px]' : 'h-[50px]'
                   } border-b border-[#141A24] relative ${
-                    track.locked
-                      ? 'bg-[#0A0C11]/90'
+                    isSelected
+                      ? 'bg-[#0B1320]'
                       : isAudio
                       ? 'bg-[#080B10]'
                       : 'bg-[#07090D]'

@@ -21,6 +21,7 @@ import {
   ServerCapabilities,
   StudioProject,
   TimelineClip,
+  Track,
   TrackType,
 } from './types/studio';
 import {
@@ -1078,14 +1079,34 @@ export default function App() {
 
   const removeTrackHandler = useCallback(
     (trackId: string) => {
-      commitProject((prev) => {
-        const hasClips = prev.clips.some((c) => c.trackId === trackId);
-        if (hasClips) return prev;
-        return {
+      commitProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.filter((t) => t.id !== trackId),
+        clips: prev.clips.filter((c) => c.trackId !== trackId),
+      }));
+    },
+    [commitProject]
+  );
+
+  const handleUpdateTrack = useCallback(
+    (trackId: string, updater: (t: Track) => Track) => {
+      commitProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === trackId ? updater(t) : t)),
+      }));
+    },
+    [commitProject]
+  );
+
+  const handleUpdateTrackClips = useCallback(
+    (trackId: string, updater: (c: TimelineClip) => TimelineClip, record: boolean = true) => {
+      commitProject(
+        (prev) => ({
           ...prev,
-          tracks: prev.tracks.filter((t) => t.id !== trackId),
-        };
-      });
+          clips: prev.clips.map((c) => (c.trackId === trackId ? updater(c) : c)),
+        }),
+        record
+      );
     },
     [commitProject]
   );
@@ -1605,6 +1626,8 @@ export default function App() {
           onToggleSnap={() => setSnapEnabled((s) => !s)}
           onAddTrack={addTrackHandler}
           onRemoveTrack={removeTrackHandler}
+          onUpdateTrack={handleUpdateTrack}
+          onUpdateTrackClips={handleUpdateTrackClips}
           onToggleTrackLock={(trackId) =>
             commitProject((prev) => ({
               ...prev,

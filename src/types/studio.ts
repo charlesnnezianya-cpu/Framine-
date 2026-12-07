@@ -106,6 +106,8 @@ export interface Track {
   locked: boolean;
   hidden: boolean;
   muted: boolean;
+  opacity?: number;
+  volume?: number;
 }
 
 export interface WaveformDisplayConfig {
