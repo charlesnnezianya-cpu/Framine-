@@ -1212,19 +1212,6 @@ export default function App() {
               aria-label="Project name"
               className="bg-transparent text-xs font-semibold text-slate-100 border-b border-transparent hover:border-[#283346] focus:border-[#38BDF8] focus:outline-none py-0.5 truncate w-[110px] md:w-[140px] xl:w-[175px]"
             />
-            <button
-              type="button"
-              onClick={async () => {
-                await saveProjectToDB(project);
-                setSavedProjects(await listProjectsFromDB());
-                setSaveLabel('Saved locally');
-                notify('Project saved');
-              }}
-              title="Click to save project now"
-              className="hidden md:inline-block text-[11px] text-slate-400 hover:text-slate-200 transition-colors whitespace-nowrap shrink-0"
-            >
-              {saveLabel}
-            </button>
           </div>
         </div>
 
@@ -1243,26 +1230,6 @@ export default function App() {
             className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1 border-b border-transparent hover:border-[#38BDF8]/60"
           >
             Canvas
-          </button>
-          <button
-            type="button"
-            onClick={() => setAudioModalOpen(true)}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1 border-b border-transparent hover:border-[#38BDF8]/60"
-          >
-            Audio Studio
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!primarySelectedClip) {
-                notify('Select a video or image clip on the timeline first.');
-                return;
-              }
-              setEnhanceModalOpen(true);
-            }}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0 py-1 border-b border-transparent hover:border-[#38BDF8]/60"
-          >
-            Enhance
           </button>
         </nav>
 
