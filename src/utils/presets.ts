@@ -3,6 +3,10 @@ import {
   BackgroundRemovalConfig,
   ColorAdjustments,
   ColorPreset,
+  CurvePoint,
+  HslColorBand,
+  HslTriple,
+  SelectiveColorQuad,
   TransformProps,
 } from '../types/studio';
 
@@ -89,6 +93,58 @@ export const ASPECT_RATIO_PRESETS: AspectRatioOption[] = [
   },
 ];
 
+export const DEFAULT_CURVE_POINTS: CurvePoint[] = [
+  { x: 0, y: 0 },
+  { x: 0.25, y: 0.25 },
+  { x: 0.5, y: 0.5 },
+  { x: 0.75, y: 0.75 },
+  { x: 1, y: 1 },
+];
+
+export const DEFAULT_RGB_CURVES = {
+  r: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+  g: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+  b: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+};
+
+export const DEFAULT_COLOR_WHEELS = {
+  shadows: { hue: 0, sat: 0, lum: 0 },
+  midtones: { hue: 0, sat: 0, lum: 0 },
+  highlights: { hue: 0, sat: 0, lum: 0 },
+};
+
+export const DEFAULT_COLOR_BALANCE = { red: 0, green: 0, blue: 0 };
+export const DEFAULT_COLOR_CORRECTION = { lift: 0, gamma: 0, gain: 0 };
+export const DEFAULT_SPLIT_TONING = {
+  shadowHue: 215,
+  shadowSat: 0,
+  highlightHue: 40,
+  highlightSat: 0,
+  balance: 0,
+};
+export const DEFAULT_COLOR_MIXER = { red: 0, green: 0, blue: 0 };
+export const DEFAULT_ZONE_TINT = { hue: 210, intensity: 0 };
+
+const makeHslBand = (): HslTriple => ({ h: 0, s: 0, l: 0 });
+export const DEFAULT_HSL_ADJUSTMENT: Record<HslColorBand, HslTriple> = {
+  reds: makeHslBand(),
+  yellows: makeHslBand(),
+  greens: makeHslBand(),
+  cyans: makeHslBand(),
+  blues: makeHslBand(),
+  magentas: makeHslBand(),
+};
+
+const makeSelectiveBand = (): SelectiveColorQuad => ({ c: 0, m: 0, y: 0, k: 0 });
+export const DEFAULT_SELECTIVE_COLOR: Record<HslColorBand, SelectiveColorQuad> = {
+  reds: makeSelectiveBand(),
+  yellows: makeSelectiveBand(),
+  greens: makeSelectiveBand(),
+  cyans: makeSelectiveBand(),
+  blues: makeSelectiveBand(),
+  magentas: makeSelectiveBand(),
+};
+
 export const DEFAULT_ADJUSTMENTS: ColorAdjustments = {
   brightness: 0,
   exposure: 0,
@@ -107,7 +163,97 @@ export const DEFAULT_ADJUSTMENTS: ColorAdjustments = {
   grain: 0,
   fade: 0,
   presetId: 'none',
+  filterIntensity: 100,
+  gamma: 0,
+  lightness: 0,
+  vibrance: 0,
+  hue: 0,
+  colorBalance: { ...DEFAULT_COLOR_BALANCE },
+  colorIntensity: 0,
+  colorCorrection: { ...DEFAULT_COLOR_CORRECTION },
+  smartSharpen: 0,
+  definition: 0,
+  texture: 0,
+  detailEnhancement: 0,
+  noiseReduction: 0,
+  grainReduction: 0,
+  shadowsColor: { ...DEFAULT_ZONE_TINT },
+  midtonesColor: { ...DEFAULT_ZONE_TINT },
+  highlightsColor: { hue: 40, intensity: 0 },
+  colorWheels: {
+    shadows: { ...DEFAULT_COLOR_WHEELS.shadows },
+    midtones: { ...DEFAULT_COLOR_WHEELS.midtones },
+    highlights: { ...DEFAULT_COLOR_WHEELS.highlights },
+  },
+  colorCurves: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+  rgbCurves: {
+    r: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+    g: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+    b: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+  },
+  splitToning: { ...DEFAULT_SPLIT_TONING },
+  colorMixer: { ...DEFAULT_COLOR_MIXER },
+  hslAdjustment: {
+    reds: makeHslBand(),
+    yellows: makeHslBand(),
+    greens: makeHslBand(),
+    cyans: makeHslBand(),
+    blues: makeHslBand(),
+    magentas: makeHslBand(),
+  },
+  selectiveColor: {
+    reds: makeSelectiveBand(),
+    yellows: makeSelectiveBand(),
+    greens: makeSelectiveBand(),
+    cyans: makeSelectiveBand(),
+    blues: makeSelectiveBand(),
+    magentas: makeSelectiveBand(),
+  },
+  bloom: 0,
+  dehaze: 0,
+  blackPoint: 0,
+  whitePoint: 0,
 };
+
+export function createDefaultAdjustments(): ColorAdjustments {
+  return {
+    ...DEFAULT_ADJUSTMENTS,
+    colorBalance: { ...DEFAULT_COLOR_BALANCE },
+    colorCorrection: { ...DEFAULT_COLOR_CORRECTION },
+    shadowsColor: { ...DEFAULT_ZONE_TINT },
+    midtonesColor: { ...DEFAULT_ZONE_TINT },
+    highlightsColor: { hue: 40, intensity: 0 },
+    colorWheels: {
+      shadows: { ...DEFAULT_COLOR_WHEELS.shadows },
+      midtones: { ...DEFAULT_COLOR_WHEELS.midtones },
+      highlights: { ...DEFAULT_COLOR_WHEELS.highlights },
+    },
+    colorCurves: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+    rgbCurves: {
+      r: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+      g: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+      b: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+    },
+    splitToning: { ...DEFAULT_SPLIT_TONING },
+    colorMixer: { ...DEFAULT_COLOR_MIXER },
+    hslAdjustment: {
+      reds: makeHslBand(),
+      yellows: makeHslBand(),
+      greens: makeHslBand(),
+      cyans: makeHslBand(),
+      blues: makeHslBand(),
+      magentas: makeHslBand(),
+    },
+    selectiveColor: {
+      reds: makeSelectiveBand(),
+      yellows: makeSelectiveBand(),
+      greens: makeSelectiveBand(),
+      cyans: makeSelectiveBand(),
+      blues: makeSelectiveBand(),
+      magentas: makeSelectiveBand(),
+    },
+  };
+}
 
 export const DEFAULT_TRANSFORM: TransformProps = {
   x: 0,

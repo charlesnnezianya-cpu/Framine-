@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Scissors,
   Sparkles,
@@ -13,7 +13,6 @@ import {
   Copy,
   RotateCcw,
   Film,
-  Music,
   SlidersHorizontal,
   Zap,
   Crop,
@@ -23,6 +22,16 @@ import {
   RotateCw,
   FlipHorizontal,
   FlipVertical,
+  Sun,
+  Contrast,
+  SunMedium,
+  Rainbow,
+  Droplets,
+  Activity,
+  Moon,
+  Thermometer,
+  CircleDot,
+  Triangle,
 } from 'lucide-react';
 import {
   ColorAdjustments,
@@ -36,7 +45,17 @@ import { PreviewQuality, VideoPreview } from './VideoPreview';
 import { Timeline } from './Timeline';
 import { CutToolGifPreview, CutToolId } from './CutToolGifPreview';
 import { EffectsLibrary } from './EffectsLibrary';
-import { ASPECT_RATIO_PRESETS, DEFAULT_ADJUSTMENTS, DEFAULT_TRANSFORM, SPEED_PRESETS } from '../utils/presets';
+import { FiltersLibrary } from './FiltersLibrary';
+import { AdjustGifPreview } from './AdjustGifPreview';
+import { AdjustToolControls } from './AdjustToolControls';
+import { AudioPanel } from './AudioPanel';
+import { ADJUST_TOOLS, AdjustToolId } from '../data/adjustCatalog';
+import {
+  ASPECT_RATIO_PRESETS,
+  DEFAULT_TRANSFORM,
+  SPEED_PRESETS,
+  createDefaultAdjustments,
+} from '../utils/presets';
 import { LoadedMediaMap } from '../engine/compositor';
 
 export type EditCategory =
@@ -153,7 +172,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onOpenEnhance,
   onOpenCanvasModal,
   onSuggestAiGrade,
-  onOpenAudioStudio,
   onChangePreviewQuality,
   onTogglePlay,
   onStepFrame,
@@ -165,8 +183,16 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
   const [activeCutTool, setActiveCutTool] = useState<CutToolId | null>(null);
+  const [activeAdjustTool, setActiveAdjustTool] = useState<AdjustToolId | null>(null);
   const [freezeHoldDuration, setFreezeHoldDuration] = useState<number>(2);
   const toolsScrollRef = useRef<HTMLDivElement>(null);
+  const adjustControlsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (activeCategory === 'adjust' && activeAdjustTool && adjustControlsRef.current) {
+      adjustControlsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeAdjustTool, activeCategory]);
 
   const selectedClip = project.clips.find((c) => c.id === selectedClipIds[0]) ?? null;
   const selectedAsset = selectedClip ? project.assets.find((a) => a.id === selectedClip.assetId) ?? null : null;
@@ -193,13 +219,80 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
     { id: 'aspect', label: 'Aspect Ratio', icon: <Maximize2 className="w-4 h-4 text-[#38BDF8]" /> },
   ];
 
-  const patchAdjustments = (patch: Partial<ColorAdjustments>) => {
+  const isWideLibrary = activeCategory === 'effects' || activeCategory === 'filters';
+
+  const patchAdjustments = (patch: Partial<ColorAdjustments>, recordHistory = true) => {
     if (!selectedClip) return;
-    onUpdateClip(selectedClip.id, (c) => ({
-      ...c,
-      adjustments: { ...c.adjustments, ...patch },
-    }));
+    onUpdateClip(
+      selectedClip.id,
+      (c) => ({
+        ...c,
+        adjustments: { ...c.adjustments, ...patch },
+      }),
+      recordHistory
+    );
   };
+
+  const resetAllAdjustments = () => {
+    if (!selectedClip) return;
+    onUpdateClip(
+      selectedClip.id,
+      (c) => ({
+        ...c,
+        adjustments: createDefaultAdjustments(),
+      }),
+      true
+    );
+  };
+
+  const isAdjustModified = (toolId: AdjustToolId): boolean => {
+    const a = selectedClip?.adjustments;
+    if (!a) return false;
+    switch (toolId) {
+      case 'brightness': return a.brightness !== 0;
+      case 'contrast': return a.contrast !== 0;
+      case 'exposure': return a.exposure !== 0;
+      case 'hue': return (a.hue ?? 0) !== 0;
+      case 'saturation': return a.saturation !== 0;
+      case 'hsl-adjustment':
+        return !!a.hslAdjustment && Object.values(a.hslAdjustment).some((b) => b.h !== 0 || b.s !== 0 || b.l !== 0);
+      case 'color-curves':
+        return (
+          (!!a.colorCurves && a.colorCurves.some((p) => Math.abs(p.x - p.y) > 0.008)) ||
+          (!!a.rgbCurves && (
+            a.rgbCurves.r.some((p) => Math.abs(p.x - p.y) > 0.008) ||
+            a.rgbCurves.g.some((p) => Math.abs(p.x - p.y) > 0.008) ||
+            a.rgbCurves.b.some((p) => Math.abs(p.x - p.y) > 0.008)
+          ))
+        );
+      case 'highlights': return a.highlights !== 0;
+      case 'shadows': return a.shadows !== 0;
+      case 'temperature': return a.temperature !== 0;
+      case 'tint': return a.tint !== 0;
+      case 'vignette': return a.vignette !== 0;
+      case 'sharpness': return a.sharpening !== 0;
+    }
+  };
+
+  const getAdjustIcon = (toolId: AdjustToolId): React.ReactNode => {
+    switch (toolId) {
+      case 'brightness': return <Sun className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'contrast': return <Contrast className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'exposure': return <SunMedium className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'hue': return <Rainbow className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'saturation': return <Droplets className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'hsl-adjustment': return <Palette className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'color-curves': return <Activity className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'highlights': return <Sparkles className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'shadows': return <Moon className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'temperature': return <Thermometer className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'tint': return <Sliders className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'vignette': return <CircleDot className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+      case 'sharpness': return <Triangle className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+    }
+  };
+
+  const hasAnyAdjustModified = ADJUST_TOOLS.some((t) => isAdjustModified(t.id));
 
   // Animated visual thumbnail for Sub-Tools
   const renderToolThumbnail = (type: string, subKey?: string) => {
@@ -379,7 +472,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
         {/* Left Editing Panel */}
         <div
           className={`${
-            activeCategory === 'effects' ? 'w-[46%]' : 'w-[40%]'
+            isWideLibrary ? 'w-[46%]' : 'w-[40%]'
           } h-full flex flex-col border-r border-[#161C27] bg-[#0A0D13] min-w-0`}
         >
           {/* Top Search + Horizontal Category Navigation Bar */}
@@ -391,7 +484,13 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder={activeCategory === 'effects' ? 'Search effects...' : 'Search tools...'}
+                  placeholder={
+                    activeCategory === 'effects'
+                      ? 'Search effects...'
+                      : activeCategory === 'filters'
+                      ? 'Search filters...'
+                      : 'Search tools...'
+                  }
                   className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#05070A] border border-[#1A2230] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#38BDF8]"
                 />
               </div>
@@ -471,11 +570,24 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               <div className="text-xs font-bold text-[#7DD3FC] uppercase tracking-wider">
                 {activeCategory === 'effects'
                   ? 'Effects Library'
+                  : activeCategory === 'filters'
+                  ? 'Filters Library'
                   : `${categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools`}
               </div>
+              {activeCategory === 'adjust' && selectedClip && (
+                <button
+                  type="button"
+                  disabled={!hasAnyAdjustModified}
+                  onClick={resetAllAdjustments}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset All
+                </button>
+              )}
             </div>
 
-            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'cut' && activeCategory !== 'enhance' ? (
+            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'adjust' && activeCategory !== 'audio' && activeCategory !== 'cut' && activeCategory !== 'filters' && activeCategory !== 'enhance' ? (
               <div className="py-8 px-4 text-center space-y-2.5">
                 <div className="w-10 h-10 mx-auto rounded-xl bg-[#111722] border border-[#1F293B] flex items-center justify-center text-slate-400">
                   <Film className="w-5 h-5 text-[#38BDF8]" />
@@ -973,110 +1085,78 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               />
             )}
 
-            {/* ADJUST CATEGORY TOOLS (3-Column Grid) */}
-            {activeCategory === 'adjust' && selectedClip && (
+            {/* ADJUST CATEGORY TOOLS (13 Tools in 3-Column Cut-Style Grid with Animated GIF Previews) */}
+            {activeCategory === 'adjust' && (
               <div className="space-y-2.5">
-                <div className="flex items-center justify-end">
-                  <button
-                    type="button"
-                    onClick={() => patchAdjustments(DEFAULT_ADJUSTMENTS)}
-                    className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-white"
-                  >
-                    <RotateCcw className="w-3 h-3" />
-                    Reset
-                  </button>
-                </div>
-
                 <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { id: 'brightness', label: 'Brightness', thumb: 'brightness', key: 'brightness' as const },
-                    { id: 'contrast', label: 'Contrast', thumb: 'contrast', key: 'contrast' as const },
-                    { id: 'exposure', label: 'Exposure', thumb: 'exposure', key: 'exposure' as const },
-                    { id: 'saturation', label: 'Saturation', thumb: 'saturation', key: 'saturation' as const },
-                    { id: 'temperature', label: 'Temperature', thumb: 'temperature', key: 'temperature' as const },
-                    { id: 'sharpening', label: 'Sharpening', thumb: 'sharpen', key: 'sharpening' as const },
-                  ].map((adj) => (
-                    <div
-                      key={adj.id}
-                      className="rounded-lg bg-[#0D121B] border border-[#1A2230] px-2.5 py-2 space-y-1.5 flex flex-col justify-between"
-                    >
-                      {renderToolThumbnail(adj.thumb)}
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-slate-200 font-medium">{adj.label}</span>
-                          <span className="font-mono text-[#38BDF8] tabular-nums">
-                            {selectedClip.adjustments[adj.key]}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={adj.key === 'sharpening' ? 0 : -100}
-                          max={100}
-                          value={selectedClip.adjustments[adj.key]}
-                          onChange={(e) => patchAdjustments({ [adj.key]: Number(e.target.value) })}
-                          className="w-full studio-slider"
+                  {ADJUST_TOOLS.filter((t) =>
+                    !searchQuery.trim()
+                      ? true
+                      : t.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                  ).map((tool) => {
+                    const isSelected = activeAdjustTool === tool.id;
+                    const modified = isAdjustModified(tool.id);
+                    return (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        title={tool.description}
+                        onClick={() =>
+                          setActiveAdjustTool((prev) => (prev === tool.id ? null : tool.id))
+                        }
+                        className={`group flex flex-col p-2 rounded-lg border text-left transition-all ${
+                          isSelected
+                            ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
+                            : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
+                        }`}
+                      >
+                        <AdjustGifPreview
+                          toolId={tool.id}
+                          gifSrc={tool.gifSrc}
+                          label={tool.name}
+                          isPanelVisible={activeCategory === 'adjust'}
                         />
-                      </div>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0">
+                          {getAdjustIcon(tool.id)}
+                          <span className="text-[11px] font-semibold text-white truncate flex-1">
+                            {tool.name}
+                          </span>
+                          {modified && (
+                            <span
+                              aria-label="Modified"
+                              className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] shrink-0"
+                            />
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                <div className="rounded-lg bg-[#0D121B] border border-[#1A2230] px-3 py-2 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-200 font-medium">Gaussian Blur</span>
-                    <span className="font-mono text-[#38BDF8] tabular-nums">
-                      {selectedClip.adjustments.blur}
-                    </span>
+                {/* Contextual Controls for Selected Adjustment Tool */}
+                {activeAdjustTool && (
+                  <div ref={adjustControlsRef}>
+                    <AdjustToolControls
+                      toolId={activeAdjustTool}
+                      selectedClip={selectedClip}
+                      isAudioOnly={selectedAsset?.type === 'audio'}
+                      onPatchAdjustments={patchAdjustments}
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={50}
-                    value={selectedClip.adjustments.blur}
-                    onChange={(e) => patchAdjustments({ blur: Number(e.target.value) })}
-                    className="w-full studio-slider"
-                  />
-                </div>
+                )}
               </div>
             )}
 
-            {/* AUDIO CATEGORY TOOLS (3-Column Grid) */}
-            {activeCategory === 'audio' && selectedClip && (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div className="col-span-3 rounded-lg bg-[#0D121B] border border-[#1A2230] px-3 py-2 space-y-1.5">
-                    {renderToolThumbnail('audio')}
-                    <div className="flex items-center justify-between text-xs pt-0.5">
-                      <span className="text-slate-200 font-medium">Clip Volume Gain</span>
-                      <span className="font-mono text-[#38BDF8] tabular-nums">
-                        {Math.round(selectedClip.volume * 100)}%
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={200}
-                      value={Math.round(selectedClip.volume * 100)}
-                      onChange={(e) =>
-                        onUpdateClip(selectedClip.id, (c) => ({
-                          ...c,
-                          volume: Number(e.target.value) / 100,
-                        }))
-                      }
-                      className="w-full studio-slider"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenAudioStudio}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#111722] hover:bg-[#182132] border border-[#1F293B] text-xs font-medium text-slate-200 transition-colors"
-                >
-                  <Music className="w-4 h-4 text-[#38BDF8]" />
-                  <span>Open Audio Studio / AI Voice-Over Recorder</span>
-                </button>
-              </div>
+            {/* AUDIO PANEL (Compact Vertical 4-Tool Workspace + Dedicated Sub-Interfaces) */}
+            {activeCategory === 'audio' && (
+              <AudioPanel
+                searchQuery={searchQuery}
+                assets={project.assets}
+                mediaMap={mediaMap}
+                scrollContainerRef={toolsScrollRef}
+                onImportFiles={onImportFiles}
+                onAddToTimeline={onAddToTimeline}
+              />
             )}
 
             {/* SPEED CATEGORY TOOLS (3-Column Grid) */}
@@ -1107,39 +1187,16 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             )}
 
-            {/* FILTERS CATEGORY TOOLS (3-Column Grid) */}
-            {activeCategory === 'filters' && selectedClip && (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { id: 'none', name: 'Original' },
-                    { id: 'bw-noir', name: 'Noir Monochrome' },
-                    { id: 'warm-golden', name: 'Golden Hour' },
-                    { id: 'cool-nordic', name: 'Cool Nordic' },
-                    { id: 'cinema-teal', name: 'Amber-Teal' },
-                    { id: 'matte-film', name: 'Matte Film Stock' },
-                  ].map((flt) => (
-                    <button
-                      key={flt.id}
-                      type="button"
-                      onClick={() =>
-                        onUpdateClip(selectedClip.id, (c) => ({
-                          ...c,
-                          adjustments: { ...c.adjustments, presetId: flt.id },
-                        }))
-                      }
-                      className={`px-2.5 py-2 rounded-lg border text-left flex flex-col justify-between transition-colors ${
-                        selectedClip.adjustments.presetId === flt.id
-                          ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]'
-                          : 'bg-[#0D121B] border-[#1A2230] text-slate-300 hover:border-[#324058]'
-                      }`}
-                    >
-                      {renderToolThumbnail('filter', flt.id)}
-                      <span className="text-xs font-semibold text-white mt-1.5 truncate">{flt.name}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {/* FILTERS LIBRARY (Main text navigation + Dedicated Responsive Category Views) */}
+            {activeCategory === 'filters' && (
+              <FiltersLibrary
+                searchQuery={searchQuery}
+                selectedClip={selectedClip}
+                isAudioOnly={selectedAsset?.type === 'audio'}
+                onPatchAdjustments={patchAdjustments}
+                isPanelVisible={activeCategory === 'filters'}
+                scrollContainerRef={toolsScrollRef}
+              />
             )}
 
             {/* BACKGROUND CATEGORY TOOLS (3-Column Grid) */}
@@ -1301,7 +1358,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
         {/* Right Preview Monitor (adjusts cleanly to 54% when Effects Library is open, 60% otherwise) */}
         <div
           className={`${
-            activeCategory === 'effects' ? 'w-[54%]' : 'w-[60%]'
+            isWideLibrary ? 'w-[54%]' : 'w-[60%]'
           } h-full flex flex-col min-w-0 bg-[#040507]`}
         >
           <VideoPreview

@@ -43,6 +43,37 @@ export interface MediaAsset {
   createdAt: number;
 }
 
+export interface CurvePoint {
+  x: number; // 0 to 1
+  y: number; // 0 to 1
+}
+
+export interface ColorZoneTint {
+  hue: number; // 0 to 360
+  intensity: number; // 0 to 100
+}
+
+export interface ColorWheelZone {
+  hue: number; // 0 to 360
+  sat: number; // 0 to 100
+  lum: number; // -50 to 50
+}
+
+export interface HslTriple {
+  h: number; // -60 to 60
+  s: number; // -100 to 100
+  l: number; // -100 to 100
+}
+
+export type HslColorBand = 'reds' | 'yellows' | 'greens' | 'cyans' | 'blues' | 'magentas';
+
+export interface SelectiveColorQuad {
+  c: number; // -100 to 100
+  m: number; // -100 to 100
+  y: number; // -100 to 100
+  k: number; // -100 to 100
+}
+
 export interface ColorAdjustments {
   brightness: number; // -100 to 100
   exposure: number; // -100 to 100
@@ -61,6 +92,58 @@ export interface ColorAdjustments {
   grain: number; // 0 to 100
   fade: number; // 0 to 100
   presetId: string;
+  filterIntensity?: number; // 0 to 100 (default 100)
+
+  // Extended Light & Exposure
+  gamma?: number; // -100 to 100
+  lightness?: number; // -100 to 100
+
+  // Extended Colour
+  vibrance?: number; // -100 to 100
+  hue?: number; // -180 to 180
+  colorBalance?: { red: number; green: number; blue: number }; // -100 to 100
+  colorIntensity?: number; // -100 to 100
+  colorCorrection?: { lift: number; gamma: number; gain: number }; // -100 to 100
+
+  // Extended Detail & Clarity
+  smartSharpen?: number; // 0 to 100
+  definition?: number; // 0 to 100
+  texture?: number; // -100 to 100
+  detailEnhancement?: number; // 0 to 100
+  noiseReduction?: number; // 0 to 100
+  grainReduction?: number; // 0 to 100
+
+  // Extended Colour Grading
+  shadowsColor?: ColorZoneTint;
+  midtonesColor?: ColorZoneTint;
+  highlightsColor?: ColorZoneTint;
+  colorWheels?: {
+    shadows: ColorWheelZone;
+    midtones: ColorWheelZone;
+    highlights: ColorWheelZone;
+  };
+  colorCurves?: CurvePoint[];
+  rgbCurves?: {
+    r: CurvePoint[];
+    g: CurvePoint[];
+    b: CurvePoint[];
+  };
+  splitToning?: {
+    shadowHue: number;
+    shadowSat: number;
+    highlightHue: number;
+    highlightSat: number;
+    balance: number; // -100 to 100
+  };
+  colorMixer?: { red: number; green: number; blue: number }; // -100 to 100
+  hslAdjustment?: Record<HslColorBand, HslTriple>;
+  selectiveColor?: Record<HslColorBand, SelectiveColorQuad>;
+
+  // Extended Finishing
+  bloom?: number; // 0 to 100
+  dehaze?: number; // -100 to 100
+  blackPoint?: number; // 0 to 100
+  whitePoint?: number; // 0 to 100
 }
 
 export interface ColorPreset {

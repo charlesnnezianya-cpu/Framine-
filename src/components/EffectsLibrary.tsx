@@ -203,12 +203,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                 <span className="text-[13px] font-medium text-slate-100 group-hover:text-[#7DD3FC] transition-colors truncate min-w-0 pr-3">
                   {section.title}
                 </span>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-[11px] text-slate-500 tabular-nums">
-                    {section.effects.length}
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#38BDF8] transition-colors" />
-                </div>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#38BDF8] transition-colors shrink-0" />
               </button>
             ))}
           </nav>
@@ -227,15 +222,10 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                       onClick={() => handleOpenCategory(section.id)}
                       className="w-full flex items-center justify-between py-1.5 px-2 text-left hover:bg-[#0E1522] transition-colors group"
                     >
-                      <span className="text-xs font-medium text-slate-100 group-hover:text-[#7DD3FC] truncate">
+                      <span className="text-xs font-medium text-slate-100 group-hover:text-[#7DD3FC] truncate pr-3">
                         {section.title}
                       </span>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[11px] text-slate-500 tabular-nums">
-                          {section.effects.length}
-                        </span>
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#38BDF8]" />
-                      </div>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-[#38BDF8] shrink-0" />
                     </button>
                   ))}
                 </div>
@@ -247,9 +237,6 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                 <span className="text-xs font-semibold text-slate-200">
                   Search Results
                 </span>
-                <span className="text-[11px] text-slate-500 tabular-nums">
-                  {globalEffectMatches.length} effects
-                </span>
               </div>
 
               {globalEffectMatches.length === 0 ? (
@@ -259,7 +246,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-1.5 w-full">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
                   {globalEffectMatches.map(({ effect, categoryTitle }) => {
                     const isSelected = selectedEffectId === effect.id;
                     return (
@@ -323,9 +310,6 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
               >
                 {activeSection.title}
               </h2>
-              <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
-                {activeCategoryEffects.length} effects
-              </span>
             </div>
           </div>
 
@@ -337,7 +321,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-1.5 w-full">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
               {activeCategoryEffects.map((effect) => {
                 const isSelected = selectedEffectId === effect.id;
                 return (
@@ -384,11 +368,8 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                 <span className="text-xs font-medium text-slate-300">
                   Matches in Other Categories
                 </span>
-                <span className="text-[11px] text-slate-500 tabular-nums">
-                  {otherCategoryMatches.length}
-                </span>
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-1.5 w-full">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
                 {otherCategoryMatches.map(({ effect, categoryTitle }) => {
                   const isSelected = selectedEffectId === effect.id;
                   return (
