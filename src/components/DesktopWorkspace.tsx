@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Scissors,
   Sparkles,
@@ -10,14 +10,19 @@ import {
   Maximize2,
   Search,
   Plus,
-  Trash2,
   Copy,
-  Clipboard,
   RotateCcw,
   Film,
   Music,
   SlidersHorizontal,
   Zap,
+  Crop,
+  ScissorsLineDashed,
+  Undo2,
+  PauseCircle,
+  RotateCw,
+  FlipHorizontal,
+  FlipVertical,
 } from 'lucide-react';
 import {
   ColorAdjustments,
@@ -29,7 +34,9 @@ import {
 } from '../types/studio';
 import { PreviewQuality, VideoPreview } from './VideoPreview';
 import { Timeline } from './Timeline';
-import { ASPECT_RATIO_PRESETS, DEFAULT_ADJUSTMENTS, SPEED_PRESETS } from '../utils/presets';
+import { CutToolGifPreview, CutToolId } from './CutToolGifPreview';
+import { EffectsLibrary } from './EffectsLibrary';
+import { ASPECT_RATIO_PRESETS, DEFAULT_ADJUSTMENTS, DEFAULT_TRANSFORM, SPEED_PRESETS } from '../utils/presets';
 import { LoadedMediaMap } from '../engine/compositor';
 
 export type EditCategory =
@@ -72,6 +79,7 @@ interface DesktopWorkspaceProps {
   onPasteAtPlayhead: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
+  onRippleDeleteSelected?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onZoomChange: (px: number) => void;
@@ -126,6 +134,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onPasteAtPlayhead,
   onDuplicateSelected,
   onDeleteSelected,
+  onRippleDeleteSelected,
   onUndo,
   onRedo,
   onZoomChange,
@@ -154,7 +163,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   // Cut selected automatically by default
   const [activeCategory, setActiveCategory] = useState<EditCategory>('cut');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selected3DEffectActive, setSelected3DEffectActive] = useState(false);
+  const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
+  const [activeCutTool, setActiveCutTool] = useState<CutToolId | null>(null);
+  const [freezeHoldDuration, setFreezeHoldDuration] = useState<number>(2);
+  const toolsScrollRef = useRef<HTMLDivElement>(null);
 
   const selectedClip = project.clips.find((c) => c.id === selectedClipIds[0]) ?? null;
   const selectedAsset = selectedClip ? project.assets.find((a) => a.id === selectedClip.assetId) ?? null : null;
@@ -180,13 +192,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
     ...row2Categories,
     { id: 'aspect', label: 'Aspect Ratio', icon: <Maximize2 className="w-4 h-4 text-[#38BDF8]" /> },
   ];
-
-  const row1Filtered = row1Categories.filter((cat) =>
-    cat.label.toLowerCase().includes(searchQuery.toLowerCase())
-  );
-  const row2Filtered = row2Categories.filter((cat) =>
-    cat.label.toLowerCase().includes(searchQuery.toLowerCase())
-  );
 
   const patchAdjustments = (patch: Partial<ColorAdjustments>) => {
     if (!selectedClip) return;
@@ -216,31 +221,6 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             <div className="w-20 h-8 rounded bg-[#111927] border border-[#26354D] absolute left-3 top-2 opacity-60 animate-pulse" />
             <div className="w-20 h-8 rounded bg-[#1D2B42] border border-[#38BDF8] absolute left-6 top-5 shadow-md flex items-center justify-center text-[10px] font-mono text-[#BAE6FD]">
               Copy x2
-            </div>
-          </div>
-        );
-      case 'trim':
-        return (
-          <div className="w-full h-16 rounded bg-[#05070B] border border-[#1A2230] relative flex items-center px-3">
-            <div className="w-full h-8 bg-[#121A28] border border-[#2E3F59] rounded relative flex items-center px-2">
-              <div className="absolute left-0 inset-y-0 w-2 bg-[#38BDF8] rounded-l animate-pulse" />
-              <div className="absolute right-0 inset-y-0 w-2 bg-[#38BDF8] rounded-r animate-pulse" />
-              <div className="mx-auto text-[10px] text-slate-300 font-mono">In / Out Range</div>
-            </div>
-          </div>
-        );
-      case 'delete':
-        return (
-          <div className="w-full h-16 rounded bg-[#05070B] border border-[#1A2230] flex flex-col items-center justify-center text-rose-400">
-            <Trash2 className="w-6 h-6 mb-1 animate-bounce" />
-            <span className="text-[10px] font-medium text-rose-300">Remove Selected</span>
-          </div>
-        );
-      case '3d':
-        return (
-          <div className="w-full h-16 rounded bg-[#05070B] border border-[#1A2230] relative flex items-center justify-center overflow-hidden">
-            <div className="w-16 h-10 bg-gradient-to-tr from-[#1D9BF0] to-[#38BDF8] rounded transform perspective-[200px] rotate-x-12 rotate-y-12 shadow-[0_0_15px_rgba(56,189,248,0.4)] flex items-center justify-center text-[10px] font-bold text-black animate-pulse">
-              3D PERSPECTIVE
             </div>
           </div>
         );
@@ -394,12 +374,16 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#06070A] select-none overflow-hidden">
-      {/* Upper Workspace: 50% Left Editing Panel | 50% Right Preview Monitor */}
+      {/* Upper Workspace: Left Editing Panel (widens slightly to 46% for Effects Library) | Right Preview Monitor */}
       <div className="flex-1 flex flex-row min-h-0">
-        {/* Left Editing Panel (50% width) */}
-        <div className="w-1/2 h-full flex flex-col border-r border-[#161C27] bg-[#0A0D13] min-w-0">
+        {/* Left Editing Panel */}
+        <div
+          className={`${
+            activeCategory === 'effects' ? 'w-[46%]' : 'w-[40%]'
+          } h-full flex flex-col border-r border-[#161C27] bg-[#0A0D13] min-w-0`}
+        >
           {/* Top Search + Horizontal Category Navigation Bar */}
-          <div className="p-3 border-b border-[#161C27] bg-[#080B12] space-y-3 shrink-0">
+          <div className="px-3 py-2 border-b border-[#161C27] bg-[#080B12] space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="relative flex-1">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
@@ -407,7 +391,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search tools..."
+                  placeholder={activeCategory === 'effects' ? 'Search effects...' : 'Search tools...'}
                   className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#05070A] border border-[#1A2230] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#38BDF8]"
                 />
               </div>
@@ -434,10 +418,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
 
             {/* Two-Row Horizontal Category Navigation Bar */}
-            <div className="space-y-2 pt-1">
+            <div className="space-y-1.5">
               {/* Row 1: Cut, Effects, Adjust, Audio, Speed */}
-              <div className="flex items-center gap-2 overflow-x-auto px-0.5 py-0.5 scrollbar-none">
-                {(searchQuery ? row1Filtered : row1Categories).map((cat) => (
+              <div className="flex items-center gap-2 overflow-x-auto px-0.5 scrollbar-none">
+                {row1Categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
@@ -456,8 +440,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
 
               {/* Row 2: Filters, Background, Enhance */}
-              <div className="flex items-center gap-2 overflow-x-auto px-0.5 py-0.5 scrollbar-none">
-                {(searchQuery ? row2Filtered : row2Categories).map((cat) => (
+              <div className="flex items-center gap-2 overflow-x-auto px-0.5 scrollbar-none">
+                {row2Categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
@@ -477,17 +461,22 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
           </div>
 
-          {/* Active Category Tools Area with comfortable vertical spacing */}
-          <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* Active Category Tools Area */}
+          <div
+            ref={toolsScrollRef}
+            className="flex-1 overflow-y-auto px-5 pt-2.5 pb-4 space-y-2.5"
+          >
             {/* Selected Category Heading */}
-            <div className="flex items-center justify-between pb-2 border-b border-[#161C27]">
+            <div className="flex items-center justify-between pb-1.5 border-b border-[#161C27]">
               <div className="text-xs font-bold text-[#7DD3FC] uppercase tracking-wider">
-                {categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools
+                {activeCategory === 'effects'
+                  ? 'Effects Library'
+                  : `${categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools`}
               </div>
             </div>
 
             {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'cut' && activeCategory !== 'enhance' ? (
-              <div className="py-12 px-4 text-center space-y-3">
+              <div className="py-8 px-4 text-center space-y-2.5">
                 <div className="w-10 h-10 mx-auto rounded-xl bg-[#111722] border border-[#1F293B] flex items-center justify-center text-slate-400">
                   <Film className="w-5 h-5 text-[#38BDF8]" />
                 </div>
@@ -500,142 +489,493 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             ) : null}
 
-            {/* CUT CATEGORY TOOLS (3-Column Grid) */}
+            {/* CUT CATEGORY TOOLS (7 Tools in 3-Column Grid with Professional Animated GIF Previews) */}
             {activeCategory === 'cut' && (
-              <div className="space-y-3">
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    {
-                      id: 'split',
-                      name: 'Split at Playhead',
-                      icon: <Scissors className="w-3.5 h-3.5 text-[#38BDF8]" />,
-                      thumbType: 'split',
-                      action: onSplitAtPlayhead,
-                      disabled: false,
-                    },
-                    {
-                      id: 'duplicate',
-                      name: 'Duplicate Clip',
-                      icon: <Copy className="w-3.5 h-3.5 text-slate-300" />,
-                      thumbType: 'duplicate',
-                      action: onDuplicateSelected,
-                      disabled: !selectedClip,
-                    },
-                    {
-                      id: 'trim-left',
-                      name: 'Trim In Point',
-                      icon: <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />,
-                      thumbType: 'trim',
-                      action: onTrimLeftToPlayhead,
-                      disabled: !selectedClip,
-                    },
-                    {
-                      id: 'trim-right',
-                      name: 'Trim Out Point',
-                      icon: <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />,
-                      thumbType: 'trim',
-                      action: onTrimRightToPlayhead,
-                      disabled: !selectedClip,
-                    },
-                    {
-                      id: 'cut',
-                      name: 'Cut Clip',
-                      icon: <Clipboard className="w-3.5 h-3.5 text-amber-400" />,
-                      thumbType: 'split',
-                      action: onCutSelected,
-                      disabled: !selectedClip,
-                    },
-                    {
-                      id: 'delete',
-                      name: 'Delete Clip',
-                      icon: <Trash2 className="w-3.5 h-3.5 text-rose-400" />,
-                      thumbType: 'delete',
-                      action: onDeleteSelected,
-                      disabled: !selectedClip,
-                    },
-                  ].map((tool) => (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      disabled={tool.disabled}
-                      onClick={tool.action}
-                      className="group flex flex-col p-2.5 rounded-lg bg-[#0D121B] hover:bg-[#131B2A] border border-[#1A2230] hover:border-[#38BDF8]/60 text-left transition-all disabled:opacity-40"
-                    >
-                      {renderToolThumbnail(tool.thumbType)}
-                      <div className="flex items-center gap-1.5 mt-2">
-                        {tool.icon}
-                        <span className="text-[11px] font-semibold text-white truncate">{tool.name}</span>
-                      </div>
-                    </button>
-                  ))}
+                  {(
+                    [
+                      {
+                        id: 'trim' as CutToolId,
+                        name: 'Trim',
+                        description: 'Adjust the beginning and ending points of a selected video or image clip.',
+                        gifSrc: '/assets/gifs/cut/trim.gif',
+                        icon: <SlidersHorizontal className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'crop' as CutToolId,
+                        name: 'Crop',
+                        description: 'Remove unwanted areas from a selected video or image.',
+                        gifSrc: '/assets/gifs/cut/crop.gif',
+                        icon: <Crop className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'ripple-delete' as CutToolId,
+                        name: 'Ripple Delete',
+                        description: 'Remove a selected clip or timeline section and close the resulting gap.',
+                        gifSrc: '/assets/gifs/cut/ripple-delete.gif',
+                        icon: <ScissorsLineDashed className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'duplicate' as CutToolId,
+                        name: 'Duplicate',
+                        description: 'Create a copy of the selected clip.',
+                        gifSrc: '/assets/gifs/cut/duplicate.gif',
+                        icon: <Copy className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'reverse' as CutToolId,
+                        name: 'Reverse',
+                        description: 'Reverse the playback direction of a selected video clip.',
+                        gifSrc: '/assets/gifs/cut/reverse.gif',
+                        icon: <Undo2 className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'freeze-frame' as CutToolId,
+                        name: 'Freeze Frame',
+                        description: 'Create a still-frame segment from a selected moment in a video.',
+                        gifSrc: '/assets/gifs/cut/freeze-frame.gif',
+                        icon: <PauseCircle className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                      {
+                        id: 'rotate-flip' as CutToolId,
+                        name: 'Rotate & Flip',
+                        description: 'Rotate or mirror a selected video or image.',
+                        gifSrc: '/assets/gifs/cut/rotate-flip.gif',
+                        icon: <RotateCw className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />,
+                      },
+                    ] as const
+                  )
+                    .filter((t) =>
+                      !searchQuery.trim()
+                        ? true
+                        : t.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
+                    )
+                    .map((tool) => {
+                      const isSelected = activeCutTool === tool.id;
+                      return (
+                        <button
+                          key={tool.id}
+                          type="button"
+                          title={tool.description}
+                          onClick={() =>
+                            setActiveCutTool((prev) => (prev === tool.id ? null : tool.id))
+                          }
+                          className={`group flex flex-col p-2 rounded-lg border text-left transition-all ${
+                            isSelected
+                              ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
+                              : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
+                          }`}
+                        >
+                          <CutToolGifPreview
+                            toolId={tool.id}
+                            gifSrc={tool.gifSrc}
+                            label={tool.name}
+                            isPanelVisible={activeCategory === 'cut'}
+                          />
+                          <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0">
+                            {tool.icon}
+                            <span className="text-[11px] font-semibold text-white truncate">
+                              {tool.name}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
                 </div>
+
+                {/* Contextual Controls for Selected Cut Tool */}
+                {activeCutTool && (
+                  <div className="rounded-lg bg-[#0D121B] border border-[#1E283A] px-3.5 py-2.5 space-y-2">
+                    <div className="flex items-center justify-between border-b border-[#172030] pb-1.5">
+                      <span className="text-xs font-semibold text-white">
+                        {activeCutTool === 'trim' && 'Trim Clip'}
+                        {activeCutTool === 'crop' && 'Crop Frame'}
+                        {activeCutTool === 'ripple-delete' && 'Ripple Delete'}
+                        {activeCutTool === 'duplicate' && 'Duplicate Clip'}
+                        {activeCutTool === 'reverse' && 'Reverse Playback'}
+                        {activeCutTool === 'freeze-frame' && 'Freeze Frame'}
+                        {activeCutTool === 'rotate-flip' && 'Rotate & Flip'}
+                      </span>
+                      {selectedClip ? (
+                        <span className="text-[10px] font-mono text-[#7DD3FC] truncate max-w-[160px]">
+                          {selectedClip.name}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">No clip selected</span>
+                      )}
+                    </div>
+
+                    {activeCutTool === 'trim' && (
+                      selectedClip ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={onTrimLeftToPlayhead}
+                              className="py-1.5 px-2.5 rounded bg-[#131C2B] hover:bg-[#1A263A] border border-[#243248] text-[11px] font-medium text-slate-200 transition-colors"
+                            >
+                              Trim Start to Playhead
+                            </button>
+                            <button
+                              type="button"
+                              onClick={onTrimRightToPlayhead}
+                              className="py-1.5 px-2.5 rounded bg-[#131C2B] hover:bg-[#1A263A] border border-[#243248] text-[11px] font-medium text-slate-200 transition-colors"
+                            >
+                              Trim End to Playhead
+                            </button>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-400">Clip Duration</span>
+                              <span className="font-mono text-[#38BDF8] tabular-nums">
+                                {selectedClip.duration.toFixed(2)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.25}
+                              max={
+                                selectedAsset && selectedAsset.type !== 'image'
+                                  ? Math.max(0.5, (selectedAsset.duration - selectedClip.sourceIn) / Math.max(0.25, selectedClip.speed))
+                                  : 60
+                              }
+                              step={0.05}
+                              value={selectedClip.duration}
+                              onChange={(e) => {
+                                const nextDur = Number(e.target.value);
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  duration: Number(nextDur.toFixed(3)),
+                                  sourceOut: Number((c.sourceIn + nextDur * c.speed).toFixed(3)),
+                                }));
+                              }}
+                              className="w-full studio-slider"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a video or image clip on the timeline to trim its In/Out boundaries.
+                        </p>
+                      )
+                    )}
+
+                    {activeCutTool === 'crop' && (
+                      selectedClip && selectedAsset?.type !== 'audio' ? (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                            {(
+                              [
+                                { key: 'cropTop', label: 'Top' },
+                                { key: 'cropBottom', label: 'Bottom' },
+                                { key: 'cropLeft', label: 'Left' },
+                                { key: 'cropRight', label: 'Right' },
+                              ] as const
+                            ).map((edge) => (
+                              <div key={edge.key} className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-slate-300">{edge.label}</span>
+                                  <span className="font-mono text-[#38BDF8] tabular-nums">
+                                    {Math.round(selectedClip.transform[edge.key] * 100)}%
+                                  </span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={45}
+                                  value={Math.round(selectedClip.transform[edge.key] * 100)}
+                                  onChange={(e) =>
+                                    onUpdateClip(selectedClip.id, (c) => ({
+                                      ...c,
+                                      transform: {
+                                        ...c.transform,
+                                        [edge.key]: Number(e.target.value) / 100,
+                                      },
+                                    }))
+                                  }
+                                  className="w-full studio-slider"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (c) => ({
+                                ...c,
+                                transform: {
+                                  ...c.transform,
+                                  cropTop: 0,
+                                  cropBottom: 0,
+                                  cropLeft: 0,
+                                  cropRight: 0,
+                                },
+                              }))
+                            }
+                            className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-white"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Reset Crop
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a video or image clip on the timeline to adjust crop edges.
+                        </p>
+                      )
+                    )}
+
+                    {activeCutTool === 'ripple-delete' && (
+                      selectedClip ? (
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-[11px] text-slate-400 leading-relaxed">
+                            Removes the selected clip and shifts following clips left to close the gap.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => (onRippleDeleteSelected ? onRippleDeleteSelected() : onDeleteSelected())}
+                            className="shrink-0 py-1.5 px-3 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-semibold transition-colors"
+                          >
+                            Ripple Delete
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a clip on the timeline to remove it and close the resulting gap.
+                        </p>
+                      )
+                    )}
+
+                    {activeCutTool === 'duplicate' && (
+                      selectedClip ? (
+                        <div className="flex items-center justify-between gap-3">
+                          <p className="text-[11px] text-slate-400 leading-relaxed">
+                            Creates an identical copy immediately following the selected clip.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={onDuplicateSelected}
+                            className="shrink-0 py-1.5 px-3 rounded bg-[#1D9BF0] hover:bg-[#38BDF8] text-[#040810] text-[11px] font-semibold transition-colors"
+                          >
+                            Duplicate Clip
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a clip on the timeline to create a duplicate copy.
+                        </p>
+                      )
+                    )}
+
+                    {activeCutTool === 'reverse' && (
+                      selectedClip && isVideoMedia ? (
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <div className="text-[11px] font-medium text-slate-200">
+                              Direction: {selectedClip.reversed ? 'Reversed (-1.0×)' : 'Forward (+1.0×)'}
+                            </div>
+                            <p className="text-[10px] text-slate-400">
+                              Plays video frames in reverse order during preview and export.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (c) => ({
+                                ...c,
+                                reversed: !c.reversed,
+                              }))
+                            }
+                            className={`shrink-0 py-1.5 px-3 rounded border text-[11px] font-semibold transition-colors ${
+                              selectedClip.reversed
+                                ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-[#7DD3FC]'
+                                : 'bg-[#131C2B] hover:bg-[#1A263A] border-[#243248] text-slate-200'
+                            }`}
+                          >
+                            {selectedClip.reversed ? 'Disable Reverse' : 'Reverse Clip'}
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a video clip on the timeline to reverse its playback direction.
+                        </p>
+                      )
+                    )}
+
+                    {activeCutTool === 'freeze-frame' && (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-300">Prepared Hold Duration</span>
+                          <div className="flex items-center gap-1">
+                            {[1, 2, 3].map((sec) => (
+                              <button
+                                key={sec}
+                                type="button"
+                                onClick={() => setFreezeHoldDuration(sec)}
+                                className={`px-2 py-0.5 rounded text-[11px] font-mono border transition-colors ${
+                                  freezeHoldDuration === sec
+                                    ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-[#7DD3FC]'
+                                    : 'bg-[#111620] border-[#1F293B] text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {sec}s
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <p className="text-[10px] text-slate-400 leading-relaxed">
+                            Still-frame hold extraction ({freezeHoldDuration}s) is prepared in this interface and not yet active in the timeline engine.
+                          </p>
+                          <button
+                            type="button"
+                            disabled
+                            className="shrink-0 py-1.5 px-2.5 rounded bg-[#131924] border border-[#1E2736] text-[11px] font-medium text-slate-500 cursor-not-allowed"
+                          >
+                            Engine Pending
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {activeCutTool === 'rotate-flip' && (
+                      selectedClip && selectedAsset?.type !== 'audio' ? (
+                        <div className="space-y-2">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-slate-300">Rotation</span>
+                              <span className="font-mono text-[#38BDF8] tabular-nums">
+                                {selectedClip.transform.rotation}°
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-180}
+                              max={180}
+                              value={selectedClip.transform.rotation}
+                              onChange={(e) =>
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  transform: {
+                                    ...c.transform,
+                                    rotation: Number(e.target.value),
+                                  },
+                                }))
+                              }
+                              className="w-full studio-slider"
+                            />
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  transform: {
+                                    ...c.transform,
+                                    rotation: ((c.transform.rotation - 90 + 540) % 360) - 180,
+                                  },
+                                }))
+                              }
+                              className="py-1.5 rounded bg-[#131C2B] hover:bg-[#1A263A] border border-[#243248] text-[11px] text-slate-200"
+                            >
+                              -90°
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  transform: {
+                                    ...c.transform,
+                                    rotation: ((c.transform.rotation + 90 + 540) % 360) - 180,
+                                  },
+                                }))
+                              }
+                              className="py-1.5 rounded bg-[#131C2B] hover:bg-[#1A263A] border border-[#243248] text-[11px] text-slate-200"
+                            >
+                              +90°
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  transform: { ...c.transform, flipH: !c.transform.flipH },
+                                }))
+                              }
+                              className={`inline-flex items-center justify-center gap-1 py-1.5 rounded border text-[11px] transition-colors ${
+                                selectedClip.transform.flipH
+                                  ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-[#7DD3FC]'
+                                  : 'bg-[#131C2B] hover:bg-[#1A263A] border-[#243248] text-slate-200'
+                              }`}
+                            >
+                              <FlipHorizontal className="w-3 h-3" />
+                              Flip H
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateClip(selectedClip.id, (c) => ({
+                                  ...c,
+                                  transform: { ...c.transform, flipV: !c.transform.flipV },
+                                }))
+                              }
+                              className={`inline-flex items-center justify-center gap-1 py-1.5 rounded border text-[11px] transition-colors ${
+                                selectedClip.transform.flipV
+                                  ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-[#7DD3FC]'
+                                  : 'bg-[#131C2B] hover:bg-[#1A263A] border-[#243248] text-slate-200'
+                              }`}
+                            >
+                              <FlipVertical className="w-3 h-3" />
+                              Flip V
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedClip.id, (c) => ({
+                                ...c,
+                                transform: {
+                                  ...c.transform,
+                                  rotation: DEFAULT_TRANSFORM.rotation,
+                                  flipH: DEFAULT_TRANSFORM.flipH,
+                                  flipV: DEFAULT_TRANSFORM.flipV,
+                                },
+                              }))
+                            }
+                            className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 hover:text-white"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Reset Orientation
+                          </button>
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-slate-400">
+                          Select a video or image clip on the timeline to rotate or mirror it.
+                        </p>
+                      )
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
-            {/* EFFECTS CATEGORY TOOLS (3-Column Grid) */}
+            {/* EFFECTS LIBRARY (Main text navigation + Dedicated 4-Column Category Views) */}
             {activeCategory === 'effects' && (
-              <div className="space-y-4">
-                <div
-                  onClick={() => setSelected3DEffectActive(!selected3DEffectActive)}
-                  className={`group rounded-xl border p-3.5 cursor-pointer transition-all ${
-                    selected3DEffectActive
-                      ? 'bg-[#0E2038] border-[#38BDF8] ring-1 ring-[#38BDF8]'
-                      : 'bg-[#0D121B] border-[#1D2738] hover:border-[#38BDF8]/60'
-                  }`}
-                >
-                  {renderToolThumbnail('3d')}
-                  <div className="flex items-center justify-between mt-3">
-                    <div className="inline-flex items-center gap-2 text-xs font-semibold text-white">
-                      <Sparkles className="w-4 h-4 text-[#38BDF8]" />
-                      <span>Cinematic 3D Depth &amp; Perspective</span>
-                    </div>
-                    {selected3DEffectActive && (
-                      <span className="px-2 py-0.5 rounded bg-[#1D9BF0] text-[#040810] text-[10px] font-bold">
-                        ACTIVE
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
-                    Transforms planar clips into volumetric 3D surfaces with realistic specular depth.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    { id: 'fx-stabilize', name: 'Stabilization', thumb: 'stabilize', desc: 'Smooth motion' },
-                    { id: 'fx-denoise', name: 'Neural Denoise', thumb: 'denoise', desc: 'Remove grain' },
-                    { id: 'fx-glow', name: 'Cinematic Bloom', thumb: 'bloom', desc: 'Light halation' },
-                    { id: 'fx-sharpen', name: 'Micro Sharpen', thumb: 'sharpen', desc: 'Crisp edges' },
-                    { id: 'fx-blur', name: 'Lens Blur', thumb: 'blur', desc: 'Shallow depth' },
-                    { id: 'fx-grade', name: 'AI Color Grade', thumb: 'aspect', desc: 'Cinematic tone' },
-                  ].map((fx) => (
-                    <div
-                      key={fx.id}
-                      className="rounded-lg bg-[#0D121B] border border-[#18212F] p-2.5 flex flex-col justify-between hover:border-[#2C3A52] transition-colors"
-                    >
-                      {renderToolThumbnail(fx.thumb)}
-                      <div className="mt-2 space-y-0.5">
-                        <div className="text-[11px] font-semibold text-white truncate">{fx.name}</div>
-                        <div className="text-[10px] text-slate-400">{fx.desc}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenEnhance}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#121926] hover:bg-[#192336] border border-[#243248] text-xs font-semibold text-[#7DD3FC] transition-colors"
-                >
-                  <Sparkles className="w-4 h-4" />
-                  <span>Open Advanced AI Enhance Studio</span>
-                </button>
-              </div>
+              <EffectsLibrary
+                searchQuery={searchQuery}
+                selectedEffectId={selectedEffectId}
+                onSelectEffect={setSelectedEffectId}
+                isPanelVisible={activeCategory === 'effects'}
+                scrollContainerRef={toolsScrollRef}
+              />
             )}
 
             {/* ADJUST CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'adjust' && selectedClip && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-end">
                   <button
                     type="button"
@@ -658,7 +998,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   ].map((adj) => (
                     <div
                       key={adj.id}
-                      className="rounded-lg bg-[#0D121B] border border-[#1A2230] p-2.5 space-y-2 flex flex-col justify-between"
+                      className="rounded-lg bg-[#0D121B] border border-[#1A2230] px-2.5 py-2 space-y-1.5 flex flex-col justify-between"
                     >
                       {renderToolThumbnail(adj.thumb)}
                       <div className="space-y-1">
@@ -681,7 +1021,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   ))}
                 </div>
 
-                <div className="rounded-lg bg-[#0D121B] border border-[#1A2230] p-3 space-y-2">
+                <div className="rounded-lg bg-[#0D121B] border border-[#1A2230] px-3 py-2 space-y-1.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-200 font-medium">Gaussian Blur</span>
                     <span className="font-mono text-[#38BDF8] tabular-nums">
@@ -702,11 +1042,11 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* AUDIO CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'audio' && selectedClip && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2.5">
-                  <div className="col-span-3 rounded-lg bg-[#0D121B] border border-[#1A2230] p-3 space-y-2">
+                  <div className="col-span-3 rounded-lg bg-[#0D121B] border border-[#1A2230] px-3 py-2 space-y-1.5">
                     {renderToolThumbnail('audio')}
-                    <div className="flex items-center justify-between text-xs pt-1">
+                    <div className="flex items-center justify-between text-xs pt-0.5">
                       <span className="text-slate-200 font-medium">Clip Volume Gain</span>
                       <span className="font-mono text-[#38BDF8] tabular-nums">
                         {Math.round(selectedClip.volume * 100)}%
@@ -741,7 +1081,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* SPEED CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'speed' && selectedClip && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2.5">
                   {SPEED_PRESETS.map((spd) => (
                     <button
@@ -750,14 +1090,14 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                       onClick={() =>
                         onUpdateClip(selectedClip.id, (c) => ({ ...c, speed: spd }))
                       }
-                      className={`group flex flex-col p-2.5 rounded-lg border text-left transition-all ${
+                      className={`group flex flex-col px-2.5 py-2 rounded-lg border text-left transition-all ${
                         Math.abs(selectedClip.speed - spd) < 0.02
                           ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]'
                           : 'bg-[#0D121B] border-[#1A2230] text-slate-300 hover:border-[#324058]'
                       }`}
                     >
                       {renderToolThumbnail('speed', String(spd))}
-                      <div className="flex items-center gap-1.5 mt-2">
+                      <div className="flex items-center gap-1.5 mt-1.5">
                         <Gauge className="w-3.5 h-3.5 text-[#38BDF8]" />
                         <span className="text-[11px] font-semibold text-white truncate">{spd}× Speed</span>
                       </div>
@@ -769,7 +1109,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* FILTERS CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'filters' && selectedClip && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="grid grid-cols-3 gap-2.5">
                   {[
                     { id: 'none', name: 'Original' },
@@ -788,14 +1128,14 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                           adjustments: { ...c.adjustments, presetId: flt.id },
                         }))
                       }
-                      className={`p-2.5 rounded-lg border text-left flex flex-col justify-between transition-colors ${
+                      className={`px-2.5 py-2 rounded-lg border text-left flex flex-col justify-between transition-colors ${
                         selectedClip.adjustments.presetId === flt.id
                           ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]'
                           : 'bg-[#0D121B] border-[#1A2230] text-slate-300 hover:border-[#324058]'
                       }`}
                     >
                       {renderToolThumbnail('filter', flt.id)}
-                      <span className="text-xs font-semibold text-white mt-2 truncate">{flt.name}</span>
+                      <span className="text-xs font-semibold text-white mt-1.5 truncate">{flt.name}</span>
                     </button>
                   ))}
                 </div>
@@ -804,9 +1144,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* BACKGROUND CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'background' && selectedClip && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 {renderToolThumbnail('background')}
-                <label className="flex items-center justify-between p-3.5 rounded-lg bg-[#0D121B] border border-[#1A2230] cursor-pointer hover:border-[#38BDF8]/50 transition-colors">
+                <label className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#0D121B] border border-[#1A2230] cursor-pointer hover:border-[#38BDF8]/50 transition-colors">
                   <div className="space-y-0.5">
                     <span className="text-xs font-semibold text-white">Enable Subject Removal</span>
                     <p className="text-[10px] text-slate-400">AI matte extraction and background isolation</p>
@@ -828,7 +1168,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* ASPECT RATIO CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'aspect' && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-end">
                   <button
                     type="button"
@@ -852,14 +1192,14 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                           height: p.height,
                         })
                       }
-                      className={`p-2.5 rounded-lg border text-left transition-colors flex flex-col justify-between ${
+                      className={`px-2.5 py-2 rounded-lg border text-left transition-colors flex flex-col justify-between ${
                         project.canvas.aspectRatioId === p.id
                           ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]'
                           : 'bg-[#0D121B] border-[#1A2230] text-slate-300 hover:border-[#324058]'
                       }`}
                     >
                       {renderToolThumbnail('aspect', `${p.width}x${p.height}`)}
-                      <div className="mt-2 space-y-0.5">
+                      <div className="mt-1.5 space-y-0.5">
                         <div className="text-[11px] font-semibold text-white truncate">{p.label}</div>
                         <div className="text-[10px] font-mono text-[#38BDF8]">{p.width} × {p.height}</div>
                       </div>
@@ -871,7 +1211,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
             {/* ENHANCE CATEGORY TOOLS (3-Column Grid) */}
             {activeCategory === 'enhance' && (
-              <div className="space-y-4">
+              <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[10px] text-slate-400">
                     {isImageMedia ? 'Image Mode' : isVideoMedia ? 'Video Mode' : 'General Mode'}
@@ -933,10 +1273,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                       key={tool.id}
                       type="button"
                       onClick={tool.action}
-                      className="group flex flex-col p-2.5 rounded-lg bg-[#0D121B] hover:bg-[#131B2A] border border-[#1A2230] hover:border-[#38BDF8]/60 text-left transition-all"
+                      className="group flex flex-col px-2.5 py-2 rounded-lg bg-[#0D121B] hover:bg-[#131B2A] border border-[#1A2230] hover:border-[#38BDF8]/60 text-left transition-all"
                     >
                       {renderToolThumbnail(tool.thumbType)}
-                      <div className="flex items-center gap-1.5 mt-2">
+                      <div className="flex items-center gap-1.5 mt-1.5">
                         {tool.icon}
                         <span className="text-[11px] font-semibold text-white truncate">{tool.name}</span>
                       </div>
@@ -958,8 +1298,12 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Right Preview Monitor (50% width) */}
-        <div className="w-1/2 h-full flex flex-col min-w-0 bg-[#040507]">
+        {/* Right Preview Monitor (adjusts cleanly to 54% when Effects Library is open, 60% otherwise) */}
+        <div
+          className={`${
+            activeCategory === 'effects' ? 'w-[54%]' : 'w-[60%]'
+          } h-full flex flex-col min-w-0 bg-[#040507]`}
+        >
           <VideoPreview
             project={project}
             currentTime={currentTime}

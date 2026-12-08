@@ -616,6 +616,42 @@ export default function App() {
     setSelectedClipIds([]);
   }, [commitProject, selectedClipIds]);
 
+  const handleRippleDeleteSelected = useCallback(() => {
+    if (selectedClipIds.length === 0) return;
+    commitProject((prev) => {
+      const removed = prev.clips.filter((c) => selectedClipIds.includes(c.id));
+      if (removed.length === 0) return prev;
+      let nextClips = prev.clips.filter((c) => !selectedClipIds.includes(c.id));
+
+      const byTrack = new Map<string, TimelineClip[]>();
+      for (const rc of removed) {
+        const list = byTrack.get(rc.trackId) ?? [];
+        list.push(rc);
+        byTrack.set(rc.trackId, list);
+      }
+
+      for (const [trackId, trackRemoved] of byTrack.entries()) {
+        const sortedDesc = [...trackRemoved].sort((a, b) => b.startTime - a.startTime);
+        for (const rc of sortedDesc) {
+          const gapEnd = rc.startTime + rc.duration;
+          nextClips = nextClips.map((c) => {
+            if (c.trackId === trackId && c.startTime >= gapEnd - 0.005) {
+              return {
+                ...c,
+                startTime: Number(Math.max(0, c.startTime - rc.duration).toFixed(3)),
+              };
+            }
+            return c;
+          });
+        }
+      }
+
+      return { ...prev, clips: nextClips };
+    });
+    setSelectedClipIds([]);
+    notify('Ripple deleted selection and closed gap');
+  }, [commitProject, notify, selectedClipIds]);
+
   const handleCopySelected = useCallback(() => {
     const picked = project.clips.filter((c) => selectedClipIds.includes(c.id));
     if (picked.length > 0) {
@@ -1620,6 +1656,7 @@ export default function App() {
           onPasteAtPlayhead={handlePasteAtPlayhead}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
+          onRippleDeleteSelected={handleRippleDeleteSelected}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onZoomChange={setZoomPxPerSec}
