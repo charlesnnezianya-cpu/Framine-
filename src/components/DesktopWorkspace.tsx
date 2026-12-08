@@ -50,6 +50,7 @@ import { AdjustGifPreview } from './AdjustGifPreview';
 import { AdjustToolControls } from './AdjustToolControls';
 import { AudioPanel } from './AudioPanel';
 import { BackgroundPanel } from './BackgroundPanel';
+import { EnhancePanel } from './EnhancePanel';
 import { ADJUST_TOOLS, AdjustToolId } from '../data/adjustCatalog';
 import {
   ASPECT_RATIO_PRESETS,
@@ -186,6 +187,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const [activeCutTool, setActiveCutTool] = useState<CutToolId | null>(null);
   const [activeAdjustTool, setActiveAdjustTool] = useState<AdjustToolId | null>(null);
   const [activeBackgroundTool, setActiveBackgroundTool] = useState<string | null>(null);
+  const [activeEnhanceTool, setActiveEnhanceTool] = useState<string | null>(null);
   const [freezeHoldDuration, setFreezeHoldDuration] = useState<number>(2);
   const toolsScrollRef = useRef<HTMLDivElement>(null);
   const adjustControlsRef = useRef<HTMLDivElement>(null);
@@ -493,6 +495,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                       ? 'Search filters...'
                       : activeCategory === 'background'
                       ? 'Search background tools...'
+                      : activeCategory === 'enhance'
+                      ? 'Search enhance tools...'
                       : 'Search tools...'
                   }
                   className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#05070A] border border-[#1A2230] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#38BDF8]"
@@ -578,6 +582,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   ? 'Filters Library'
                   : activeCategory === 'background'
                   ? 'Background Tools'
+                  : activeCategory === 'enhance'
+                  ? 'AI Enhance Studio'
                   : `${categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools`}
               </div>
               {activeCategory === 'adjust' && selectedClip && (
@@ -1268,91 +1274,18 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             )}
 
-            {/* ENHANCE CATEGORY TOOLS (3-Column Grid) */}
+            {/* ENHANCE CATEGORY TOOLS (3-Column Grid with 9 Professional AI Enhancement Tools) */}
             {activeCategory === 'enhance' && (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] text-slate-400">
-                    {isImageMedia ? 'Image Mode' : isVideoMedia ? 'Video Mode' : 'General Mode'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2.5">
-                  {[
-                    {
-                      id: 'upscale',
-                      name: 'AI Upscale',
-                      icon: <Zap className="w-3.5 h-3.5 text-[#38BDF8]" />,
-                      thumbType: 'upscale',
-                      desc: 'Increase resolution',
-                      action: onOpenEnhance,
-                    },
-                    {
-                      id: 'sharpen',
-                      name: 'Sharpen Edges',
-                      icon: <Sparkles className="w-3.5 h-3.5 text-cyan-400" />,
-                      thumbType: 'sharpen',
-                      desc: 'Edge clarity boost',
-                      action: onOpenEnhance,
-                    },
-                    {
-                      id: 'denoise',
-                      name: 'Neural Denoise',
-                      icon: <UserCheck className="w-3.5 h-3.5 text-emerald-400" />,
-                      thumbType: 'denoise',
-                      desc: 'Remove sensor grain',
-                      action: onOpenEnhance,
-                    },
-                    {
-                      id: 'clarity',
-                      name: 'Clarity & Contrast',
-                      icon: <Sliders className="w-3.5 h-3.5 text-amber-400" />,
-                      thumbType: 'clarity',
-                      desc: 'Local micro-contrast',
-                      action: onOpenEnhance,
-                    },
-                    {
-                      id: 'detail',
-                      name: 'Detail Recovery',
-                      icon: <Palette className="w-3.5 h-3.5 text-purple-400" />,
-                      thumbType: 'detail',
-                      desc: 'Restore fine textures',
-                      action: onOpenEnhance,
-                    },
-                    {
-                      id: 'restore',
-                      name: 'Video Restoration',
-                      icon: <Film className="w-3.5 h-3.5 text-rose-400" />,
-                      thumbType: 'restore',
-                      desc: 'Fix degraded footage',
-                      action: onOpenEnhance,
-                    },
-                  ].map((tool) => (
-                    <button
-                      key={tool.id}
-                      type="button"
-                      onClick={tool.action}
-                      className="group flex flex-col px-2.5 py-2 rounded-lg bg-[#0D121B] hover:bg-[#131B2A] border border-[#1A2230] hover:border-[#38BDF8]/60 text-left transition-all"
-                    >
-                      {renderToolThumbnail(tool.thumbType)}
-                      <div className="flex items-center gap-1.5 mt-1.5">
-                        {tool.icon}
-                        <span className="text-[11px] font-semibold text-white truncate">{tool.name}</span>
-                      </div>
-                      <p className="text-[10px] text-slate-400 mt-0.5 truncate">{tool.desc}</p>
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={onOpenEnhance}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#121926] hover:bg-[#192336] border border-[#243248] text-xs font-semibold text-[#7DD3FC] transition-colors shadow-lg"
-                >
-                  <Zap className="w-4 h-4 text-[#38BDF8]" />
-                  <span>Open Complete AI Enhance Studio</span>
-                </button>
-              </div>
+              <EnhancePanel
+                searchQuery={searchQuery}
+                selectedClip={selectedClip}
+                isAudioOnly={selectedAsset?.type === 'audio'}
+                activeEnhanceTool={activeEnhanceTool}
+                onSelectEnhanceTool={setActiveEnhanceTool}
+                compareEnabled={compareEnabled}
+                onToggleCompare={onToggleCompare}
+                isPanelVisible={activeCategory === 'enhance'}
+              />
             )}
           </div>
         </div>
