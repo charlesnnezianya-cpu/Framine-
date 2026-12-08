@@ -49,6 +49,7 @@ import { FiltersLibrary } from './FiltersLibrary';
 import { AdjustGifPreview } from './AdjustGifPreview';
 import { AdjustToolControls } from './AdjustToolControls';
 import { AudioPanel } from './AudioPanel';
+import { BackgroundPanel } from './BackgroundPanel';
 import { ADJUST_TOOLS, AdjustToolId } from '../data/adjustCatalog';
 import {
   ASPECT_RATIO_PRESETS,
@@ -184,6 +185,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
   const [activeCutTool, setActiveCutTool] = useState<CutToolId | null>(null);
   const [activeAdjustTool, setActiveAdjustTool] = useState<AdjustToolId | null>(null);
+  const [activeBackgroundTool, setActiveBackgroundTool] = useState<string | null>(null);
   const [freezeHoldDuration, setFreezeHoldDuration] = useState<number>(2);
   const toolsScrollRef = useRef<HTMLDivElement>(null);
   const adjustControlsRef = useRef<HTMLDivElement>(null);
@@ -489,6 +491,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                       ? 'Search effects...'
                       : activeCategory === 'filters'
                       ? 'Search filters...'
+                      : activeCategory === 'background'
+                      ? 'Search background tools...'
                       : 'Search tools...'
                   }
                   className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#05070A] border border-[#1A2230] text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#38BDF8]"
@@ -572,6 +576,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   ? 'Effects Library'
                   : activeCategory === 'filters'
                   ? 'Filters Library'
+                  : activeCategory === 'background'
+                  ? 'Background Tools'
                   : `${categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools`}
               </div>
               {activeCategory === 'adjust' && selectedClip && (
@@ -587,7 +593,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               )}
             </div>
 
-            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'adjust' && activeCategory !== 'audio' && activeCategory !== 'cut' && activeCategory !== 'filters' && activeCategory !== 'enhance' ? (
+            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'adjust' && activeCategory !== 'audio' && activeCategory !== 'cut' && activeCategory !== 'filters' && activeCategory !== 'background' && activeCategory !== 'enhance' ? (
               <div className="py-8 px-4 text-center space-y-2.5">
                 <div className="w-10 h-10 mx-auto rounded-xl bg-[#111722] border border-[#1F293B] flex items-center justify-center text-slate-400">
                   <Film className="w-5 h-5 text-[#38BDF8]" />
@@ -1199,28 +1205,24 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               />
             )}
 
-            {/* BACKGROUND CATEGORY TOOLS (3-Column Grid) */}
-            {activeCategory === 'background' && selectedClip && (
-              <div className="space-y-2.5">
-                {renderToolThumbnail('background')}
-                <label className="flex items-center justify-between px-3.5 py-2.5 rounded-lg bg-[#0D121B] border border-[#1A2230] cursor-pointer hover:border-[#38BDF8]/50 transition-colors">
-                  <div className="space-y-0.5">
-                    <span className="text-xs font-semibold text-white">Enable Subject Removal</span>
-                    <p className="text-[10px] text-slate-400">AI matte extraction and background isolation</p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={selectedClip.bgRemoval.enabled}
-                    onChange={(e) =>
-                      onUpdateClip(selectedClip.id, (c) => ({
-                        ...c,
-                        bgRemoval: { ...c.bgRemoval, enabled: e.target.checked },
-                      }))
-                    }
-                    className="accent-[#1D9BF0] w-4 h-4"
-                  />
-                </label>
-              </div>
+            {/* BACKGROUND CATEGORY TOOLS (4-Column Grid with 51 Professional Background Tools) */}
+            {activeCategory === 'background' && (
+              <BackgroundPanel
+                searchQuery={searchQuery}
+                selectedClip={selectedClip}
+                isAudioOnly={selectedAsset?.type === 'audio'}
+                activeBackgroundTool={activeBackgroundTool}
+                onSelectBackgroundTool={setActiveBackgroundTool}
+                onUpdateBgRemoval={(updater) => {
+                  if (!selectedClip) return;
+                  onUpdateClip(selectedClip.id, (c) => ({
+                    ...c,
+                    bgRemoval: updater(c.bgRemoval),
+                  }));
+                }}
+                onImportFiles={onImportFiles}
+                isPanelVisible={activeCategory === 'background'}
+              />
             )}
 
             {/* ASPECT RATIO CATEGORY TOOLS (3-Column Grid) */}
