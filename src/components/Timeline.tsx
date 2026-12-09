@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Film,
-  Layers,
   Music,
   Plus,
   Redo2,
@@ -12,10 +11,22 @@ import {
   Volume2,
   ZoomIn,
   ZoomOut,
+  Sparkles,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
-import { MediaAsset, TimelineClip, Track, TrackType } from '../types/studio';
+import { MediaAsset, TimelineClip, Track, TrackType, TimelineEffect } from '../types/studio';
 import { formatTimecode } from '../utils/mediaProbe';
-import { normalizeTrackCategory } from '../utils/trackPlacement';
+import { normalizeTrackCategory, sortTracksTopToBottom } from '../utils/trackPlacement';
+import {
+  attachClipLeftBoundary,
+  computeVisualReleasePreview,
+  detectTrackTransitionBoundaries,
+  isVisualTrackType,
+  roundTime3,
+} from '../utils/timelineMagnetic';
+import { getClipEffectiveAverageSpeed } from '../utils/speedCurve';
+import { TransitionPopup, BoundaryTransitionData } from './TransitionPopup';
 
 export type TimelineToolMode = 'select' | 'razor';
 
@@ -31,6 +42,12 @@ interface TimelineProps {
   canRedo: boolean;
   hasClipboard: boolean;
   isMobile?: boolean;
+  transitions?: Record<string, BoundaryTransitionData>;
+  selectedTransitionBoundary?: string | null;
+  openPopupRequest?: { boundaryKey: string; nonce: number } | null;
+  onSelectTransitionBoundary?: (boundaryKey: string | null) => void;
+  onApplyTransition?: (boundaryKey: string, transition: BoundaryTransitionData) => void;
+  onRemoveTransition?: (boundaryKey: string) => void;
   onSeek: (time: number) => void;
   onSelectClips: (ids: string[]) => void;
   onUpdateClip: (clipId: string, updater: (c: TimelineClip) => TimelineClip, recordHistory?: boolean) => void;
@@ -55,9 +72,37 @@ interface TimelineProps {
   onToggleTrackLock?: (trackId: string) => void;
   onToggleTrackHide?: (trackId: string) => void;
   onToggleTrackMute?: (trackId: string) => void;
-  onImportFiles?: (files: FileList | File[]) => void;
+  onImportFiles?: (
+    files: FileList | File[],
+    options?: { targetTrackId?: string; dropTime?: number }
+  ) => void;
+  onDropAssetOnTrack?: (
+    assetId: string,
+    targetTrackId: string,
+    dropTime: number,
+    bypassSnap?: boolean
+  ) => void;
+  onTransferClipToTrack?: (
+    clipId: string,
+    targetTrackId: string,
+    intendedStartTime: number,
+    bypassSnap?: boolean
+  ) => void;
+  onCommitClipRelease?: (
+    clipId: string,
+    targetTrackId: string,
+    releasedStartTime: number,
+    movedClipIds?: string[],
+    pointerTimeSec?: number
+  ) => void;
+  onCompactTrack?: (trackId: string) => void;
   onTriggerImportMedia?: () => void;
   onOpenAudioStudio?: () => void;
+  effects?: TimelineEffect[];
+  selectedEffectId?: string | null;
+  onSelectEffect?: (id: string | null) => void;
+  onUpdateEffect?: (id: string, updater: (e: TimelineEffect) => TimelineEffect) => void;
+  onDeleteEffect?: (id: string) => void;
 }
 
 function formatRulerTime(sec: number): string {
@@ -73,11 +118,22 @@ export const Timeline: React.FC<TimelineProps> = ({
   currentTime,
   selectedClipIds,
   zoomPxPerSec,
+  effects,
+  selectedEffectId,
+  onSelectEffect,
+  onUpdateEffect,
+  onDeleteEffect,
   snapEnabled,
   canUndo,
   canRedo,
   hasClipboard,
   isMobile = false,
+  transitions,
+  selectedTransitionBoundary,
+  openPopupRequest,
+  onSelectTransitionBoundary,
+  onApplyTransition,
+  onRemoveTransition,
   onSeek,
   onSelectClips,
   onUpdateClip,
@@ -103,17 +159,57 @@ export const Timeline: React.FC<TimelineProps> = ({
   onToggleTrackHide,
   onToggleTrackMute,
   onImportFiles,
+  onDropAssetOnTrack,
+  onTransferClipToTrack,
+  onCommitClipRelease,
+  onCompactTrack,
   onTriggerImportMedia,
   onOpenAudioStudio,
 }) => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const audioInputRef = useRef<HTMLInputElement>(null);
+  const trackRowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const markerButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const clipsRef = useRef(clips);
+  clipsRef.current = clips;
 
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(tracks[0]?.id ?? null);
   const [trackSettings, setTrackSettings] = useState<Record<string, { opacity?: number; volume?: number }>>({});
   const multiSelectMode = false;
   const [toolMode] = useState<TimelineToolMode>('select');
+
+  // Drag and drop across tracks + transient reorder preview + magnetic snap guide state
+  const [dragTargetTrackId, setDragTargetTrackId] = useState<string | null>(null);
+  const [activeDragSourceTrackId, setActiveDragSourceTrackId] = useState<string | null>(null);
+  const [activeSnapGuide, setActiveSnapGuide] = useState<{
+    trackId: string;
+    time: number;
+    label?: string;
+  } | null>(null);
+  const [dragPreview, setDragPreview] = useState<{
+    movedClipIds: string[];
+    sourceTrackId: string;
+    targetTrackId: string;
+    deltaSec: number;
+    visualGuideTime: number | null;
+    insertIdx: number;
+  } | null>(null);
+
+  // Transition popup state
+  const [activePopupBoundaryKey, setActivePopupBoundaryKey] = useState<string | null>(null);
+  const [popupAnchorRect, setPopupAnchorRect] = useState<DOMRect | null>(null);
+
+  useEffect(() => {
+    if (!openPopupRequest) return;
+    const btn = markerButtonRefs.current.get(openPopupRequest.boundaryKey);
+    if (btn) {
+      setPopupAnchorRect(btn.getBoundingClientRect());
+    } else {
+      setPopupAnchorRect(null);
+    }
+    setActivePopupBoundaryKey(openPopupRequest.boundaryKey);
+  }, [openPopupRequest]);
 
   useEffect(() => {
     if (tracks.length === 0) {
@@ -121,7 +217,8 @@ export const Timeline: React.FC<TimelineProps> = ({
       return;
     }
     if (!selectedTrackId || !tracks.some((t) => t.id === selectedTrackId)) {
-      setSelectedTrackId(tracks[0].id);
+      const defaultTrack = orderedTracks.find((t) => t.type === 'video') ?? orderedTracks[0] ?? tracks[0];
+      setSelectedTrackId(defaultTrack.id);
     }
   }, [tracks, selectedTrackId]);
 
@@ -129,28 +226,36 @@ export const Timeline: React.FC<TimelineProps> = ({
   const totalTimelineSec = Math.max(30, Math.ceil(maxClipEnd + 15));
   const timelineWidthPx = Math.max(640, totalTimelineSec * zoomPxPerSec);
 
-  const firstVideoTrackId = tracks.find((t) => t.type === 'video')?.id;
+  const orderedTracks = React.useMemo(() => sortTracksTopToBottom(tracks), [tracks]);
+  const firstVideoTrackId = orderedTracks.find((t) => t.type === 'video')?.id;
+  const isAudioTrackType = (t: TrackType) => normalizeTrackCategory(t) === 'audio';
+  const trackRowHeightPx = isMobile ? 58 : 50;
 
-  const snapTime = (raw: number, ignoreClipId?: string): number => {
-    const clamped = Math.max(0, raw);
-    if (!snapEnabled) return Number(clamped.toFixed(3));
-    const snapTargets = [0, currentTime];
-    for (const c of clips) {
-      if (c.id === ignoreClipId) continue;
-      snapTargets.push(c.startTime, c.startTime + c.duration);
-    }
-    const thresholdSec = 10 / zoomPxPerSec;
-    let best = clamped;
-    let bestDist = thresholdSec;
-    for (const target of snapTargets) {
-      const dist = Math.abs(clamped - target);
-      if (dist < bestDist) {
-        best = target;
-        bestDist = dist;
-      }
-    }
-    return Number(best.toFixed(3));
-  };
+  // Dynamic transition boundaries computed uniformly across every visual track
+  const boundariesByTrack = React.useMemo(
+    () => detectTrackTransitionBoundaries(orderedTracks, clips, transitions),
+    [orderedTracks, clips, transitions]
+  );
+
+  // Resolve snap position on a track for drop or edge trimming
+  const snapTimeToTrack = (
+    raw: number,
+    targetTrackId: string,
+    clipDuration: number,
+    ignoreClipId?: string,
+    mode: 'drag' | 'drop' = 'drag'
+  ) =>
+    attachClipLeftBoundary({
+      clips: clipsRef.current,
+      tracks: orderedTracks,
+      targetTrackId,
+      intendedStartTime: raw,
+      clipDuration,
+      ignoreClipId,
+      snapEnabled: true,
+      zoomPxPerSec,
+      mode,
+    });
 
   const handleFitZoom = () => {
     const el = scrollContainerRef.current;
@@ -176,8 +281,19 @@ export const Timeline: React.FC<TimelineProps> = ({
     window.addEventListener('pointerup', onUp);
   };
 
-  const isAudioTrackType = (t: TrackType) => normalizeTrackCategory(t) === 'audio';
-  const trackRowHeightPx = isMobile ? 58 : 50;
+  const findTrackAtPointerY = (clientY: number, fallbackTrackIdx: number, dy: number): Track | undefined => {
+    for (const t of orderedTracks) {
+      const rowEl = trackRowRefs.current.get(t.id);
+      if (!rowEl) continue;
+      const rect = rowEl.getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return t;
+      }
+    }
+    const trackStep = Math.round(dy / trackRowHeightPx);
+    const targetIdx = Math.max(0, Math.min(orderedTracks.length - 1, fallbackTrackIdx + trackStep));
+    return orderedTracks[targetIdx];
+  };
 
   const startClipDrag = (e: React.PointerEvent, clip: TimelineClip, track: Track) => {
     if (track.locked) return;
@@ -190,55 +306,156 @@ export const Timeline: React.FC<TimelineProps> = ({
       return;
     }
 
+    setSelectedTrackId(track.id);
+    let nextSelectedIds: string[];
     if (e.shiftKey || e.metaKey || e.ctrlKey || multiSelectMode) {
       if (selectedClipIds.includes(clip.id)) {
-        onSelectClips(selectedClipIds.filter((id) => id !== clip.id));
+        nextSelectedIds = selectedClipIds.filter((id) => id !== clip.id);
       } else {
-        onSelectClips([...selectedClipIds, clip.id]);
+        nextSelectedIds = [...selectedClipIds, clip.id];
       }
+      onSelectClips(nextSelectedIds);
     } else if (!selectedClipIds.includes(clip.id)) {
-      onSelectClips([clip.id]);
+      nextSelectedIds = [clip.id];
+      onSelectClips(nextSelectedIds);
+    } else {
+      nextSelectedIds = selectedClipIds;
     }
+
+    const origStart = clip.startTime;
+    const origTrackId = clip.trackId;
+    const origTrackIdx = orderedTracks.findIndex((t) => t.id === origTrackId);
+
+    // Preserve internal timeline order for multi-selected clips on this track
+    const groupCandidates = clipsRef.current
+      .filter((c) => nextSelectedIds.includes(c.id) && c.trackId === origTrackId)
+      .slice()
+      .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
+    const movedClipsOnTrack = groupCandidates.length > 0 ? groupCandidates : [clip];
+    const movedClipIds = movedClipsOnTrack.map((c) => c.id);
+    const minOrigStart = Math.min(...movedClipsOnTrack.map((c) => c.startTime));
 
     const startX = e.clientX;
     const startY = e.clientY;
-    const origStart = clip.startTime;
-    const origTrackIdx = tracks.findIndex((t) => t.id === clip.trackId);
+    const initialLaneEl = e.currentTarget.parentElement as HTMLElement | null;
+    const initialLaneLeft = initialLaneEl ? initialLaneEl.getBoundingClientRect().left : startX;
+    const pointerStartSec = Math.max(0, (startX - initialLaneLeft) / zoomPxPerSec);
+
+    setActiveDragSourceTrackId(track.id);
+
+    let latestTargetTrackId = origTrackId;
+    let latestIntendedStart = origStart;
+    let latestPointerSec = pointerStartSec;
+    let didDrag = false;
+    let finished = false;
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      const dt = dx / zoomPxPerSec;
-      const nextStart = snapTime(origStart + dt, clip.id);
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) didDrag = true;
+      const rawDt = dx / zoomPxPerSec;
+      const deltaSec = Math.max(-minOrigStart, rawDt);
 
-      const trackStep = Math.round(dy / trackRowHeightPx);
-      let nextTrackId = clip.trackId;
-      if (trackStep !== 0) {
-        const candidate = tracks[origTrackIdx + trackStep];
-        if (
-          candidate &&
-          !candidate.locked &&
-          isAudioTrackType(track.type) === isAudioTrackType(candidate.type)
-        ) {
-          nextTrackId = candidate.id;
-        }
+      const candidate = findTrackAtPointerY(ev.clientY, origTrackIdx, dy);
+      let nextTrackId = origTrackId;
+      if (
+        candidate &&
+        !candidate.locked &&
+        isAudioTrackType(track.type) === isAudioTrackType(candidate.type)
+      ) {
+        nextTrackId = candidate.id;
+        setDragTargetTrackId(candidate.id !== origTrackId ? candidate.id : null);
+      } else {
+        setDragTargetTrackId(null);
       }
 
-      onUpdateClip(
-        clip.id,
-        (c) => ({ ...c, startTime: nextStart, trackId: nextTrackId }),
-        false
-      );
+      const rawIntended = Math.max(0, roundTime3(origStart + deltaSec));
+      const targetLaneEl = trackRowRefs.current.get(nextTrackId)?.lastElementChild as HTMLElement | null;
+      const pointerTimeSec = targetLaneEl
+        ? Math.max(0, roundTime3((ev.clientX - targetLaneEl.getBoundingClientRect().left) / zoomPxPerSec))
+        : Math.max(0, roundTime3(pointerStartSec + rawDt));
+
+      latestTargetTrackId = nextTrackId;
+      latestIntendedStart = rawIntended;
+      latestPointerSec = pointerTimeSec;
+
+      // Update transient visual drag feedback ONLY — never mutate permanent project state until release
+      if (!isAudioTrackType(track.type)) {
+        const preview = computeVisualReleasePreview({
+          clips: clipsRef.current,
+          tracks: orderedTracks,
+          movedClipId: clip.id,
+          movedClipIds,
+          targetTrackId: nextTrackId,
+          releasedStartTime: rawIntended,
+          pointerTimeSec,
+        });
+        setDragPreview({
+          movedClipIds,
+          sourceTrackId: origTrackId,
+          targetTrackId: nextTrackId,
+          deltaSec,
+          visualGuideTime: preview.visualGuideTime,
+          insertIdx: preview.insertIdx,
+        });
+        if (preview.visualGuideTime !== null) {
+          setActiveSnapGuide({
+            trackId: nextTrackId,
+            time: preview.visualGuideTime,
+            label: preview.insertIdx === 0 ? '00:00 · 1st' : 'Insert',
+          });
+        } else {
+          setActiveSnapGuide(null);
+        }
+      } else {
+        setDragPreview({
+          movedClipIds,
+          sourceTrackId: origTrackId,
+          targetTrackId: nextTrackId,
+          deltaSec,
+          visualGuideTime: null,
+          insertIdx: 0,
+        });
+        setActiveSnapGuide(null);
+      }
     };
 
-    const onUp = () => {
+    const finishDrag = (commit: boolean) => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      onUpdateClip(clip.id, (c) => ({ ...c }), true);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      setDragPreview(null);
+      setDragTargetTrackId(null);
+      setActiveDragSourceTrackId(null);
+      setActiveSnapGuide(null);
+
+      if (!commit || (!didDrag && latestTargetTrackId === origTrackId)) {
+        return;
+      }
+
+      if (onCommitClipRelease) {
+        onCommitClipRelease(
+          clip.id,
+          latestTargetTrackId,
+          latestIntendedStart,
+          movedClipIds,
+          latestPointerSec
+        );
+      } else if (latestTargetTrackId !== origTrackId && onTransferClipToTrack) {
+        onTransferClipToTrack(clip.id, latestTargetTrackId, latestIntendedStart, false);
+      }
     };
+
+    const onUp = () => finishDrag(true);
+    const onCancel = () => finishDrag(false);
 
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
   };
 
   const startTrimDrag = (
@@ -263,10 +480,22 @@ export const Timeline: React.FC<TimelineProps> = ({
           -origSourceIn / clip.speed,
           Math.min(origDuration - 0.25, dt)
         );
-        const nextStart = snapTime(origStart + clampedDt, clip.id);
+        const snap = snapTimeToTrack(
+          origStart + clampedDt,
+          clip.trackId,
+          origDuration - clampedDt,
+          clip.id,
+          'drag'
+        );
+        const nextStart = snap.startTime;
         const appliedDt = nextStart - origStart;
         const nextDur = Math.max(0.25, origDuration - appliedDt);
         const nextSrcIn = Math.max(0, origSourceIn + appliedDt * clip.speed);
+        if (snap.snapGuideTime !== null) {
+          setActiveSnapGuide({ trackId: clip.trackId, time: snap.snapGuideTime });
+        } else {
+          setActiveSnapGuide(null);
+        }
         onUpdateClip(
           clip.id,
           (c) => ({
@@ -280,9 +509,15 @@ export const Timeline: React.FC<TimelineProps> = ({
       } else {
         const maxTimelineDur = (maxSourceDur - origSourceIn) / clip.speed;
         const rawEnd = origStart + origDuration + dt;
-        const snappedEnd = snapTime(rawEnd, clip.id);
+        const snap = snapTimeToTrack(rawEnd, clip.trackId, 0, clip.id, 'drag');
+        const snappedEnd = snap.startTime;
         const nextDur = Math.max(0.25, Math.min(maxTimelineDur, snappedEnd - origStart));
         const nextSrcOut = Math.min(maxSourceDur, origSourceIn + nextDur * clip.speed);
+        if (snap.snapGuideTime !== null) {
+          setActiveSnapGuide({ trackId: clip.trackId, time: snap.snapGuideTime });
+        } else {
+          setActiveSnapGuide(null);
+        }
         onUpdateClip(
           clip.id,
           (c) => ({
@@ -298,7 +533,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      onUpdateClip(clip.id, (c) => ({ ...c }), true);
+      setActiveSnapGuide(null);
+      if (onCompactTrack) {
+        onCompactTrack(clip.trackId);
+      } else {
+        onUpdateClip(clip.id, (c) => ({ ...c }), true);
+      }
     };
 
     window.addEventListener('pointermove', onMove);
@@ -316,8 +556,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     ticks.push(s);
   }
 
-  // Selected Track calculation & controls
-  const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? null;
+  // Selected Track & Contextual Clip Calculation
+  const explicitSelectedTrack = orderedTracks.find((t) => t.id === selectedTrackId) ?? null;
+  const clipTrack = selectedClip
+    ? orderedTracks.find((t) => t.id === selectedClip.trackId) ?? null
+    : null;
+  const selectedTrack = clipTrack ?? explicitSelectedTrack;
   const selectedTrackCategory = selectedTrack ? normalizeTrackCategory(selectedTrack.type) : null;
   const isSelectedAudioTrack = selectedTrackCategory === 'audio';
   const selectedTrackClips = selectedTrack ? clips.filter((c) => c.trackId === selectedTrack.id) : [];
@@ -330,32 +574,54 @@ export const Timeline: React.FC<TimelineProps> = ({
       return asset?.type === 'image';
     });
 
-  const showOpacityControl = Boolean(selectedTrack && !isSelectedAudioTrack);
-  const showVolumeControl = Boolean(selectedTrack && (isSelectedAudioTrack || !isPureImageTrack));
+  const isSelectedClipAudio = Boolean(
+    selectedClip && (selectedAsset?.type === 'audio' || isSelectedAudioTrack)
+  );
+  const isSelectedClipImage = Boolean(selectedClip && selectedAsset?.type === 'image');
 
-  // Opacity: prefer local trackSettings, then track.opacity, then clip opacity, then 1.0
-  const currentOpacity =
-    (selectedTrack && trackSettings[selectedTrack.id]?.opacity !== undefined)
-      ? trackSettings[selectedTrack.id]!.opacity!
-      : (selectedTrack?.opacity !== undefined)
-      ? selectedTrack.opacity
-      : (selectedTrackClips[0]?.transform.opacity !== undefined)
-      ? selectedTrackClips[0].transform.opacity
-      : 1.0;
+  const showOpacityControl = selectedClip
+    ? !isSelectedClipAudio
+    : Boolean(selectedTrack && !isSelectedAudioTrack);
+  const showVolumeControl = selectedClip
+    ? isSelectedClipAudio || !isSelectedClipImage
+    : Boolean(selectedTrack && (isSelectedAudioTrack || !isPureImageTrack));
 
-  // Volume: prefer local trackSettings, then track.volume, then clip volume, then 1.0
-  const currentVolume =
-    (selectedTrack && trackSettings[selectedTrack.id]?.volume !== undefined)
-      ? trackSettings[selectedTrack.id]!.volume!
-      : (selectedTrack?.volume !== undefined)
-      ? selectedTrack.volume
-      : (selectedTrackClips[0]?.volume !== undefined)
-      ? selectedTrackClips[0].volume
-      : 1.0;
+  // Opacity: prefer selected clip when active, else track setting / first clip / 1.0
+  const currentOpacity = selectedClip
+    ? (selectedClip.transform.opacity ?? 1.0)
+    : (selectedTrack && trackSettings[selectedTrack.id]?.opacity !== undefined)
+    ? trackSettings[selectedTrack.id]!.opacity!
+    : (selectedTrack?.opacity !== undefined)
+    ? selectedTrack.opacity
+    : (selectedTrackClips[0]?.transform.opacity !== undefined)
+    ? selectedTrackClips[0].transform.opacity
+    : 1.0;
+
+  // Volume: prefer selected clip when active, else track setting / first clip / 1.0
+  const currentVolume = selectedClip
+    ? (selectedClip.volume ?? 1.0)
+    : (selectedTrack && trackSettings[selectedTrack.id]?.volume !== undefined)
+    ? trackSettings[selectedTrack.id]!.volume!
+    : (selectedTrack?.volume !== undefined)
+    ? selectedTrack.volume
+    : (selectedTrackClips[0]?.volume !== undefined)
+    ? selectedTrackClips[0].volume
+    : 1.0;
 
   const handleOpacityChange = (val: number) => {
-    if (!selectedTrack) return;
     const clamped = Math.max(0, Math.min(1, val));
+    if (selectedClip && onUpdateClip) {
+      onUpdateClip(
+        selectedClip.id,
+        (old) => ({
+          ...old,
+          transform: { ...old.transform, opacity: clamped },
+        }),
+        true
+      );
+      return;
+    }
+    if (!selectedTrack) return;
     setTrackSettings((prev) => ({
       ...prev,
       [selectedTrack.id]: {
@@ -390,9 +656,20 @@ export const Timeline: React.FC<TimelineProps> = ({
   };
 
   const handleVolumeChange = (val: number) => {
-    if (!selectedTrack) return;
-    const maxVal = isSelectedAudioTrack ? 2 : 1;
+    const maxVal = (selectedClip ? isSelectedClipAudio : isSelectedAudioTrack) ? 2 : 1;
     const clamped = Math.max(0, Math.min(maxVal, val));
+    if (selectedClip && onUpdateClip) {
+      onUpdateClip(
+        selectedClip.id,
+        (old) => ({
+          ...old,
+          volume: clamped,
+        }),
+        true
+      );
+      return;
+    }
+    if (!selectedTrack) return;
     setTrackSettings((prev) => ({
       ...prev,
       [selectedTrack.id]: {
@@ -439,8 +716,20 @@ export const Timeline: React.FC<TimelineProps> = ({
     onRemoveTrack(trackId);
   };
 
+  const activeBoundaryInfo = React.useMemo(() => {
+    if (!activePopupBoundaryKey) return null;
+    const parts = activePopupBoundaryKey.split(':');
+    if (parts.length < 3) return null;
+    const [trackId, leftId, rightId] = parts;
+    const track = tracks.find((t) => t.id === trackId);
+    const leftClip = clips.find((c) => c.id === leftId);
+    const rightClip = clips.find((c) => c.id === rightId);
+    if (!track || !leftClip || !rightClip) return null;
+    return { trackId, track, leftClip, rightClip };
+  }, [activePopupBoundaryKey, tracks, clips]);
+
   return (
-    <div className="flex flex-col h-full bg-[#090C11] border-t border-[#18202D] select-none">
+    <div className="flex flex-col flex-1 h-full min-h-0 overflow-hidden bg-[#090C11] border-t border-[#18202D] select-none">
       {/* Hidden file inputs for Add Media (+) and Add Audio (+) */}
       <input
         ref={mediaInputRef}
@@ -450,8 +739,18 @@ export const Timeline: React.FC<TimelineProps> = ({
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            if (onImportFiles) onImportFiles(e.target.files);
-            else if (onTriggerImportMedia) onTriggerImportMedia();
+            if (onImportFiles) {
+              const visualTarget =
+                selectedTrack && isVisualTrackType(selectedTrack.type) && !selectedTrack.locked
+                  ? selectedTrack.id
+                  : undefined;
+              onImportFiles(
+                e.target.files,
+                visualTarget ? { targetTrackId: visualTarget, dropTime: currentTime } : undefined
+              );
+            } else if (onTriggerImportMedia) {
+              onTriggerImportMedia();
+            }
             e.target.value = '';
           }
         }}
@@ -471,9 +770,9 @@ export const Timeline: React.FC<TimelineProps> = ({
         }}
       />
 
-      {/* Redesigned Horizontal Timeline Toolbar & Shared Track Controls */}
-      <div className="min-h-[42px] shrink-0 flex items-center justify-between gap-3 px-3 border-b border-[#161D2A] bg-[#0D1118] overflow-x-auto">
-        {/* Left: 7 Toolbar Controls arranged in specified order */}
+      {/* Horizontal Demarcation Toolbar */}
+      <div className="min-h-[42px] shrink-0 flex items-center gap-2 px-3 border-b border-[#161D2A] bg-[#0D1118] overflow-x-auto timeline-scrollbars">
+        {/* 1. Split | 2. Undo | 3. Redo | 4. Delete */}
         <div className="flex items-center gap-1.5 shrink-0">
           {/* 1. Split */}
           <button
@@ -508,199 +807,172 @@ export const Timeline: React.FC<TimelineProps> = ({
             <Redo2 className="w-3.5 h-3.5" />
           </button>
 
-          {/* 4. Timeline Zoom Out */}
+          {/* 4. Delete (moved immediately after Redo) */}
           <button
             type="button"
-            title="Timeline Zoom Out"
-            onClick={() => onZoomChange(Math.max(15, zoomPxPerSec - 15))}
-            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
+            disabled={!hasSelection && !selectedTrack}
+            onClick={() => {
+              if (hasSelection) {
+                onDeleteSelected();
+              } else if (selectedTrack) {
+                handleDeleteSelectedTrack(selectedTrack.id);
+              }
+            }}
+            title={
+              hasSelection
+                ? 'Delete selected clip(s) (Del)'
+                : selectedTrack
+                ? `Delete ${selectedTrack.name} and clips`
+                : 'Select a clip or track to delete'
+            }
+            aria-label="Delete"
+            className="w-7 h-7 flex items-center justify-center rounded text-rose-400 hover:text-rose-200 hover:bg-rose-950/40 border border-transparent hover:border-rose-800/40 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
           >
-            <ZoomOut className="w-3.5 h-3.5" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
+        </div>
 
-          {/* 5. Timeline Zoom In */}
+        {/* 5. Opacity & 6. Volume (Contextual adjustment controls) */}
+        {(showOpacityControl || showVolumeControl) && (
+          <div className="flex items-center gap-2.5 pl-2 border-l border-[#1E2635] shrink-0">
+            {showOpacityControl && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[11px] text-slate-400">Opacity</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(currentOpacity * 100)}
+                  onChange={(e) => handleOpacityChange(Number(e.target.value) / 100)}
+                  className="w-16 studio-slider accent-[#38BDF8]"
+                  aria-label="Opacity"
+                />
+                <span className="text-[11px] font-mono text-slate-200 w-8 text-right tabular-nums">
+                  {Math.round(currentOpacity * 100)}%
+                </span>
+              </div>
+            )}
+
+            {showVolumeControl && (
+              <div
+                className={`flex items-center gap-1.5 shrink-0 ${
+                  showOpacityControl ? 'pl-2 border-l border-[#1B2332]' : ''
+                }`}
+              >
+                <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <input
+                  type="range"
+                  min={0}
+                  max={(selectedClip ? isSelectedClipAudio : isSelectedAudioTrack) ? 200 : 100}
+                  value={Math.round(currentVolume * 100)}
+                  onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
+                  className="w-16 studio-slider accent-[#38BDF8]"
+                  aria-label="Volume"
+                />
+                <span className="text-[11px] font-mono text-slate-200 w-9 text-right tabular-nums">
+                  {Math.round(currentVolume * 100)}%
+                </span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Right Group: Zoom | 7. Add Media | 8. Add Audio | 9. Selected-Track Indicator */}
+        <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+          {/* Timeline Zoom Out / In (preserved cleanly) */}
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-[#1E2635] shrink-0">
+            <button
+              type="button"
+              title="Timeline Zoom Out"
+              onClick={() => onZoomChange(Math.max(15, zoomPxPerSec - 15))}
+              className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Timeline Zoom In"
+              onClick={() => onZoomChange(Math.min(160, zoomPxPerSec + 15))}
+              className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* 7. Add Media */}
           <button
             type="button"
-            title="Timeline Zoom In"
-            onClick={() => onZoomChange(Math.min(160, zoomPxPerSec + 15))}
-            className="w-7 h-7 flex items-center justify-center rounded text-slate-300 hover:text-white hover:bg-[#192231] transition-colors"
-          >
-            <ZoomIn className="w-3.5 h-3.5" />
-          </button>
-
-          {/* 6. Add Media (+) */}
-          <button
-            type="button"
-            title="Add Media (Video / Images)"
+            title={
+              selectedTrack && isVisualTrackType(selectedTrack.type)
+                ? `Add Media to ${selectedTrack.name}`
+                : 'Add Media (Video / Images)'
+            }
             onClick={() => mediaInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5 text-[#38BDF8]" />
             <span>Add Media</span>
           </button>
 
-          {/* 7. Add Audio (+) */}
+          {/* 8. Add Audio */}
           <button
             type="button"
             title="Add Audio"
             onClick={() => audioInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#131A26] hover:bg-[#1B2536] border border-[#212C3E] text-xs font-medium text-slate-200 hover:text-white whitespace-nowrap transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5 text-cyan-400" />
             <span>Add Audio</span>
           </button>
-        </div>
 
-        {/* Vertical divider */}
-        <div className="w-px h-5 bg-[#1E2635] shrink-0" />
-
-        {/* Right: Shared Horizontal Selected-Track Control Area */}
-        <div className="flex items-center gap-3 shrink-0 ml-auto">
+          {/* 9. Legitimate Selected-Track Indicator (blue dot + dynamic track name, far right after Add Audio) */}
           {selectedTrack ? (
-            <div className="flex items-center gap-3 bg-[#0A0D13] border border-[#1C2536] rounded-lg px-3 py-1 shadow-sm">
-              {/* Selected Track Identity */}
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]" />
-                <span className="text-xs font-semibold text-white truncate max-w-[130px]">
-                  {selectedTrack.name}
-                </span>
-                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#121A26] text-[#7DD3FC] border border-[#21354D]">
-                  {isSelectedAudioTrack
-                    ? 'Audio'
-                    : selectedTrackCategory === 'overlay'
-                    ? 'Overlay'
-                    : 'Main Track'}
-                </span>
-              </div>
-
-              {/* Opacity Control (Video / Overlay / Image track) */}
-              {showOpacityControl && (
-                <div className="flex items-center gap-1.5 pl-2 border-l border-[#1B2332] shrink-0">
-                  <span className="text-[11px] text-slate-400">Opacity</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round(currentOpacity * 100)}
-                    onChange={(e) => handleOpacityChange(Number(e.target.value) / 100)}
-                    className="w-16 studio-slider accent-[#38BDF8]"
-                    aria-label="Track opacity"
-                  />
-                  <span className="text-[11px] font-mono text-slate-200 w-8 text-right tabular-nums">
-                    {Math.round(currentOpacity * 100)}%
-                  </span>
-                </div>
-              )}
-
-              {/* Volume Control (Audio track OR visual track with audio) */}
-              {showVolumeControl && (
-                <div className="flex items-center gap-1.5 pl-2 border-l border-[#1B2332] shrink-0">
-                  <Volume2 className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <input
-                    type="range"
-                    min={0}
-                    max={isSelectedAudioTrack ? 200 : 100}
-                    value={Math.round(currentVolume * 100)}
-                    onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
-                    className="w-16 studio-slider accent-[#38BDF8]"
-                    aria-label="Track volume"
-                  />
-                  <span className="text-[11px] font-mono text-slate-200 w-9 text-right tabular-nums">
-                    {Math.round(currentVolume * 100)}%
-                  </span>
-                </div>
-              )}
-
-              {/* Delete Track Button (immediate delete, no confirmation popup, undoable) */}
-              <div className="pl-2 border-l border-[#1B2332] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSelectedTrack(selectedTrack.id)}
-                  title={`Delete ${selectedTrack.name} and clips`}
-                  className="w-7 h-7 flex items-center justify-center rounded text-rose-400 hover:text-rose-200 hover:bg-rose-950/40 border border-transparent hover:border-rose-800/40 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
+            <div
+              data-selected-track-indicator="true"
+              className="flex items-center gap-2 pl-2.5 ml-1 border-l border-[#1E2635] shrink-0"
+            >
+              <span className="w-2.5 h-2.5 rounded-full bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]" />
+              <span className="text-xs font-semibold text-white truncate max-w-[130px]">
+                {selectedTrack.name}
+              </span>
             </div>
           ) : (
-            <div className="text-xs text-slate-500 italic px-2">
-              Select a track to adjust properties
+            <div className="text-xs text-slate-500 italic pl-2.5 ml-1 border-l border-[#1E2635] shrink-0 whitespace-nowrap">
+              No track selected
             </div>
           )}
         </div>
       </div>
 
-      {/* Multitrack Timeline Body */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Track Headers Column */}
+      {/* Multitrack Timeline Unified Body */}
+      <div
+        ref={scrollContainerRef}
+        data-timeline-scroll-container="true"
+        className="flex-1 min-h-0 min-w-0 overflow-auto overscroll-contain touch-pan-x touch-pan-y timeline-scrollbars relative bg-[#07090D] select-none"
+      >
         <div
-          className={`${
-            isMobile ? 'w-32' : 'w-44'
-          } shrink-0 border-r border-[#18202D] bg-[#0B0E14] overflow-y-auto`}
+          style={{ width: `${timelineWidthPx + (isMobile ? 128 : 176)}px` }}
+          className="min-h-full flex flex-col relative"
         >
-          <div className="h-6 border-b border-[#18202D] px-2.5 flex items-center justify-between text-[11px] font-mono text-slate-300 tabular-nums bg-[#0D1118]">
-            <span>{formatTimecode(currentTime)}</span>
-            <span className="text-[10px] font-sans text-slate-500">
-              {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
-            </span>
-          </div>
+          {/* Time Ruler Row */}
+          <div className="sticky top-0 z-40 shrink-0 flex h-6 border-b border-[#18202D] bg-[#0D1118]">
+            {/* Top-left Timecode & Track count sticky header */}
+            <div
+              className={`${
+                isMobile ? 'w-32' : 'w-44'
+              } shrink-0 sticky left-0 z-50 border-r border-[#18202D] bg-[#0D1118] px-2.5 flex items-center justify-between text-[11px] font-mono text-slate-300 tabular-nums shadow-sm`}
+            >
+              <span>{formatTimecode(currentTime)}</span>
+              <span className="text-[10px] font-sans text-slate-500">
+                {tracks.length} {tracks.length === 1 ? 'track' : 'tracks'}
+              </span>
+            </div>
 
-          {tracks.map((track) => {
-            const isSelected = track.id === selectedTrackId;
-
-            return (
-              <div
-                key={track.id}
-                onClick={() => setSelectedTrackId(track.id)}
-                className={`${
-                  isMobile ? 'h-[58px]' : 'h-[50px]'
-                } px-3 border-b border-[#141A24] flex items-center gap-2.5 cursor-pointer transition-colors ${
-                  isSelected
-                    ? 'bg-[#121B2A] border-l-2 border-l-[#38BDF8]'
-                    : 'bg-[#0B0E14] hover:bg-[#0E131C] border-l-2 border-l-transparent'
-                }`}
-                title={`Select ${track.name}`}
-              >
-                {/* Track-selection dot */}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedTrackId(track.id);
-                  }}
-                  aria-label={`Select ${track.name}`}
-                  className="p-0.5 rounded-full shrink-0 focus:outline-none"
-                >
-                  <span
-                    className={`block w-2.5 h-2.5 rounded-full transition-all ${
-                      isSelected
-                        ? 'bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]'
-                        : 'bg-[#2A3649] hover:bg-slate-400'
-                    }`}
-                  />
-                </button>
-
-                {/* Track name */}
-                <span
-                  className={`text-xs truncate transition-colors ${
-                    isSelected ? 'text-white font-semibold' : 'text-slate-300'
-                  }`}
-                >
-                  {track.name}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Scrollable Track Lanes + Time Ruler */}
-        <div ref={scrollContainerRef} className="flex-1 overflow-auto relative bg-[#07090D]">
-          <div style={{ width: `${timelineWidthPx}px` }} className="relative min-h-full">
-            {/* Time Ruler */}
+            {/* Time Ruler Ticks Lane */}
             <div
               onPointerDown={handleRulerPointerDown}
-              className="h-6 border-b border-[#18202D] bg-[#0D1118] relative cursor-ew-resize sticky top-0 z-20"
+              style={{ width: `${timelineWidthPx}px` }}
+              className="relative h-6 cursor-ew-resize shrink-0 bg-[#0D1118]"
             >
               {ticks.map((sec) => (
                 <div
@@ -719,133 +991,496 @@ export const Timeline: React.FC<TimelineProps> = ({
                 </div>
               ))}
             </div>
+          </div>
 
-            {/* Track Lanes */}
-            {tracks.map((track) => {
-              const rowClips = clips.filter((c) => c.trackId === track.id);
+          {/* Unified Track Rows (Top-to-Bottom: Overlay N..1 -> Main Track -> Audio) */}
+          <div className="flex-1 relative flex flex-col pb-3">
+            {orderedTracks.map((track, trackIdx) => {
+              const rowClips = clips
+                .filter((c) => c.trackId === track.id)
+                .slice()
+                .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id));
               const category = normalizeTrackCategory(track.type);
               const isAudio = category === 'audio';
+              const isFirstAudio =
+                isAudio &&
+                (trackIdx === 0 || normalizeTrackCategory(orderedTracks[trackIdx - 1].type) !== 'audio');
               const isMainVideo = category === 'video' && track.id === firstVideoTrackId;
               const isSelected = track.id === selectedTrackId;
+              const isDropTarget =
+                dragTargetTrackId === track.id && dragTargetTrackId !== activeDragSourceTrackId;
+              const boundaries = boundariesByTrack[track.id] ?? [];
 
               return (
-                <div
-                  key={track.id}
-                  onClick={() => {
-                    setSelectedTrackId(track.id);
-                    onSelectClips([]);
-                  }}
-                  className={`${
-                    isMobile ? 'h-[58px]' : 'h-[50px]'
-                  } border-b border-[#141A24] relative ${
-                    isSelected
-                      ? 'bg-[#0B1320]'
-                      : isAudio
-                      ? 'bg-[#080B10]'
-                      : 'bg-[#07090D]'
-                  }`}
-                >
-                  {rowClips.map((clip) => {
-                    const asset = assets.find((a) => a.id === clip.assetId);
-                    const isSelected = selectedClipIds.includes(clip.id);
-                    const leftPx = clip.startTime * zoomPxPerSec;
-                    const widthPx = Math.max(24, clip.duration * zoomPxPerSec);
-
-                    const baseColor =
-                      category === 'overlay'
-                        ? 'bg-[#0B1C32] border-[#1D9BF0]/45'
-                        : isMainVideo
-                        ? 'bg-[#0C1829] border-[#2563EB]/55'
-                        : 'bg-[#101622] border-[#475569]/55';
-
-                    const wfScale = clip.waveformDisplay?.amplitude ?? 1;
-                    const wfNormalize = clip.waveformDisplay?.normalize ?? false;
-                    const peakMax =
-                      wfNormalize && asset?.waveformPeaks?.length
-                        ? Math.max(0.05, ...asset.waveformPeaks)
-                        : 1;
-
-                    return (
+                <React.Fragment key={track.id}>
+                  {/* Dedicated Effects Lane rendered above Audio tracks */}
+                  {isFirstAudio && (
+                    <div className="flex shrink-0 border-b border-[#141A24] bg-[#070A10] h-[44px] relative">
                       <div
-                        key={clip.id}
-                        style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
-                        onPointerDown={(e) => startClipDrag(e, clip, track)}
-                        onClick={(e) => e.stopPropagation()}
-                        className={`absolute top-1 bottom-1 rounded border overflow-hidden flex items-center transition-colors ${
-                          toolMode === 'razor'
-                            ? 'cursor-crosshair'
-                            : 'cursor-grab active:cursor-grabbing'
-                        } ${baseColor} ${
-                          isSelected
-                            ? 'ring-1 ring-[#38BDF8] border-[#7DD3FC] z-10'
-                            : 'hover:border-[#38BDF8]/70'
+                        className={`${
+                          isMobile ? 'w-32' : 'w-44'
+                        } shrink-0 sticky left-0 z-20 border-r border-[#18202D] px-3 flex items-center justify-between bg-[#080C14] text-[11px] font-semibold text-[#38BDF8] select-none`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <Sparkles className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                          <span className="truncate">Effects Lane</span>
+                        </div>
+                        {(effects?.length ?? 0) > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#101A2B] text-[#7DD3FC] text-[10px] font-mono shrink-0">
+                            {effects!.length}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ width: `${timelineWidthPx}px` }} className="relative h-full shrink-0 bg-[#070A0F]">
+                        {effects?.map((eff) => {
+                          const isSelected = selectedEffectId === eff.id;
+                          const leftPx = eff.startTime * zoomPxPerSec;
+                          const widthPx = Math.max(48, eff.duration * zoomPxPerSec);
+                          const targetTrackObj = tracks.find((t) => t.id === eff.targetTrackId);
+                          const targetName = targetTrackObj?.name ?? 'Main Track';
+
+                          return (
+                            <div
+                              key={eff.id}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectEffect?.(eff.id);
+                              }}
+                              style={{
+                                left: `${leftPx}px`,
+                                width: `${widthPx}px`,
+                              }}
+                              className={`absolute top-1 bottom-1 rounded-md px-2 flex items-center justify-between text-xs cursor-pointer select-none border transition-all ${
+                                isSelected
+                                  ? 'bg-[#0E2038] border-[#38BDF8] text-white shadow-lg shadow-[#0284C7]/20 ring-1 ring-[#38BDF8]'
+                                  : eff.enabled
+                                  ? 'bg-[#0A1424] border-[#1D304D] text-slate-200 hover:border-[#2D4A77]'
+                                  : 'bg-[#090D14] border-[#161F2E] text-slate-500 opacity-60'
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1 mr-1">
+                                <Sparkles className="w-3 h-3 text-[#38BDF8] shrink-0" />
+                                <span className="font-medium text-[11px] truncate">{eff.name}</span>
+                                <span className="text-[9px] px-1 py-0.5 rounded bg-[#111B2B] text-[#7DD3FC] font-mono shrink-0">
+                                  {targetName}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateEffect?.(eff.id, (e) => ({ ...e, enabled: !e.enabled }))
+                                  }
+                                  title={eff.enabled ? 'Disable effect' : 'Enable effect'}
+                                  className="p-0.5 text-slate-400 hover:text-white"
+                                >
+                                  {eff.enabled ? (
+                                    <Eye className="w-3 h-3 text-[#38BDF8]" />
+                                  ) : (
+                                    <EyeOff className="w-3 h-3 text-slate-500" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteEffect?.(eff.id)}
+                                  title="Delete effect"
+                                  className="p-0.5 text-slate-400 hover:text-rose-400"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Subtle Audio Demarcation divider if entering audio tracks */}
+                  {isFirstAudio && (
+                    <div className="flex shrink-0 border-b border-[#18202D] bg-[#0A0D15] h-5">
+                      <div
+                        className={`${
+                          isMobile ? 'w-32' : 'w-44'
+                        } shrink-0 sticky left-0 z-20 px-3 flex items-center gap-1.5 text-[10px] uppercase font-mono tracking-wider text-slate-400 bg-[#0A0D15] border-r border-[#18202D]`}
+                      >
+                        <Music className="w-3 h-3 text-[#38BDF8]" />
+                        <span>Audio Tracks</span>
+                      </div>
+                      <div style={{ width: `${timelineWidthPx}px` }} className="shrink-0 bg-[#090C12]" />
+                    </div>
+                  )}
+
+                  {/* Single Unified Track Row (Header + Clip Lane in one lockstep row) */}
+                  <div
+                    ref={(el) => {
+                      if (el) trackRowRefs.current.set(track.id, el);
+                      else trackRowRefs.current.delete(track.id);
+                    }}
+                    data-track-id={track.id}
+                    className={`flex shrink-0 border-b border-[#141A24] relative ${
+                      isMobile ? 'h-[58px]' : 'h-[50px]'
+                    }`}
+                  >
+                    {/* Sticky Track Header Cell */}
+                    <div
+                      onClick={() => setSelectedTrackId(track.id)}
+                      className={`${
+                        isMobile ? 'w-32' : 'w-44'
+                      } shrink-0 sticky left-0 z-20 border-r border-[#18202D] px-3 flex items-center gap-2.5 cursor-pointer transition-colors ${
+                        isSelected
+                          ? 'bg-[#121B2A] border-l-2 border-l-[#38BDF8]'
+                          : 'bg-[#0B0E14] hover:bg-[#0E131C] border-l-2 border-l-transparent'
+                      }`}
+                      title={`Select ${track.name}`}
+                    >
+                      {/* Track-selection dot */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedTrackId(track.id);
+                        }}
+                        aria-label={`Select ${track.name}`}
+                        className="p-0.5 rounded-full shrink-0 focus:outline-none"
+                      >
+                        <span
+                          className={`block w-2.5 h-2.5 rounded-full transition-all ${
+                            isSelected
+                              ? 'bg-[#38BDF8] ring-2 ring-[#38BDF8]/40 shadow-[0_0_8px_#38BDF8]'
+                              : 'bg-[#2A3649] hover:bg-slate-400'
+                          }`}
+                        />
+                      </button>
+
+                      {/* Track name */}
+                      <span
+                        className={`text-xs truncate transition-colors ${
+                          isSelected ? 'text-white font-semibold' : 'text-slate-300'
                         }`}
                       >
-                        {asset?.thumbnailDataUrl && !isAudio && (
-                          <img
-                            src={asset.thumbnailDataUrl}
-                            alt=""
-                            draggable={false}
-                            className="h-full w-10 object-cover opacity-55 shrink-0 pointer-events-none border-r border-white/10"
-                          />
-                        )}
+                        {track.name}
+                      </span>
+                    </div>
 
-                        {isAudio && asset?.waveformPeaks && (
-                          <div className="absolute inset-0 flex items-center gap-[2px] px-2 opacity-55 pointer-events-none">
-                            {asset.waveformPeaks.map((pk, idx) => {
-                              const pct = Math.min(
-                                96,
-                                Math.max(12, Math.round((pk / peakMax) * 82 * wfScale))
-                              );
-                              return (
-                                <div
-                                  key={idx}
-                                  style={{ height: `${pct}%` }}
-                                  className="flex-1 rounded-full min-w-[1px] bg-[#7DD3FC]"
-                                />
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {clip.fadeIn > 0 && (
-                          <div
-                            style={{ width: `${Math.min(widthPx / 2, clip.fadeIn * zoomPxPerSec)}px` }}
-                            className="absolute left-0 top-0 bottom-0 bg-gradient-to-r from-black/50 to-transparent pointer-events-none"
-                          />
-                        )}
-                        {clip.fadeOut > 0 && (
-                          <div
-                            style={{ width: `${Math.min(widthPx / 2, clip.fadeOut * zoomPxPerSec)}px` }}
-                            className="absolute right-0 top-0 bottom-0 bg-gradient-to-l from-black/50 to-transparent pointer-events-none"
-                          />
-                        )}
-
-                        <div className="relative z-10 px-2 min-w-0 flex-1 pointer-events-none">
-                          <div className="text-[11px] font-medium text-white truncate">
-                            {clip.name}
-                          </div>
-                          <div className="text-[10px] font-mono text-slate-300/80 tabular-nums">
-                            {clip.duration.toFixed(1)}s
-                            {clip.speed !== 1 ? ` · ${clip.speed.toFixed(2)}×` : ''}
-                            {clip.muted ? ' · Muted' : ''}
-                          </div>
+                    {/* Track Clip Lane */}
+                    <div
+                      style={{ width: `${timelineWidthPx}px` }}
+                      onClick={() => {
+                        setSelectedTrackId(track.id);
+                        onSelectClips([]);
+                        onSelectTransitionBoundary?.(null);
+                      }}
+                      onDragOver={(e) => {
+                        if (track.locked) return;
+                        const hasAssetDrag = e.dataTransfer.types.includes('application/x-framine-asset-id');
+                        const hasFileDrag = e.dataTransfer.types.includes('Files');
+                        if (!hasAssetDrag && !hasFileDrag) return;
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'copy';
+                        setDragTargetTrackId(track.id);
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const hoverSec = Math.max(0, (e.clientX - rect.left) / zoomPxPerSec);
+                        const snap = snapTimeToTrack(hoverSec, track.id, 5, undefined, 'drop');
+                        if (snap.snapGuideTime !== null) {
+                          setActiveSnapGuide({ trackId: track.id, time: snap.snapGuideTime });
+                        } else {
+                          setActiveSnapGuide(null);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                          setDragTargetTrackId((prev) => (prev === track.id ? null : prev));
+                          setActiveSnapGuide((prev) => (prev?.trackId === track.id ? null : prev));
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        setDragTargetTrackId(null);
+                        setActiveSnapGuide(null);
+                        if (track.locked) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const dropSec = Math.max(0, (e.clientX - rect.left) / zoomPxPerSec);
+                        const assetId = e.dataTransfer.getData('application/x-framine-asset-id');
+                        if (assetId && onDropAssetOnTrack) {
+                          onDropAssetOnTrack(assetId, track.id, dropSec, false);
+                          setSelectedTrackId(track.id);
+                        } else if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && onImportFiles) {
+                          onImportFiles(e.dataTransfer.files, {
+                            targetTrackId: track.id,
+                            dropTime: dropSec,
+                          });
+                          setSelectedTrackId(track.id);
+                        }
+                      }}
+                      className={`relative shrink-0 transition-colors ${
+                        isDropTarget
+                          ? 'bg-[#0B1D35] ring-2 ring-[#38BDF8] shadow-[inset_0_0_16px_rgba(56,189,248,0.3)]'
+                          : isSelected
+                          ? 'bg-[#0B1320]'
+                          : isAudio
+                          ? 'bg-[#080B10]'
+                          : 'bg-[#07090D]'
+                      }`}
+                    >
+                      {/* Target Track Drop Highlight Badge */}
+                      {isDropTarget && (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20 bg-[#0A1A2F]/60">
+                          <span className="px-3 py-1 rounded-md bg-[#1D9BF0] text-[#040810] text-xs font-bold shadow-lg">
+                            Drop on {track.name}
+                          </span>
                         </div>
+                      )}
 
+                      {/* Magnetic Snapping / Insertion Guide Line during Drag/Trim/Drop */}
+                      {activeSnapGuide && activeSnapGuide.trackId === track.id && (
                         <div
-                          onPointerDown={(e) => startTrimDrag(e, clip, 'left', asset, track.locked)}
-                          className="absolute left-0 top-0 bottom-0 w-1.5 bg-white/10 hover:bg-[#38BDF8]/80 cursor-ew-resize z-20 transition-colors"
-                          title="Drag to trim start"
-                        />
-                        <div
-                          onPointerDown={(e) => startTrimDrag(e, clip, 'right', asset, track.locked)}
-                          className="absolute right-0 top-0 bottom-0 w-1.5 bg-white/10 hover:bg-[#38BDF8]/80 cursor-ew-resize z-20 transition-colors"
-                          title="Drag to trim end"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
+                          style={{ left: `${activeSnapGuide.time * zoomPxPerSec}px` }}
+                          className="absolute top-0 bottom-0 w-[3px] -translate-x-1/2 bg-[#38BDF8] shadow-[0_0_12px_#38BDF8] z-40 pointer-events-none"
+                        >
+                          <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rotate-45 bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]" />
+                          <span className="absolute -top-0.5 left-2 px-1.5 py-0.5 rounded bg-[#0C1D33] border border-[#38BDF8]/80 text-[9px] font-mono font-semibold text-[#BAE6FD] whitespace-nowrap shadow">
+                            {activeSnapGuide.label ?? `${activeSnapGuide.time.toFixed(2)}s`}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* Original slot outlines for dragged clip(s) on source track */}
+                      {dragPreview &&
+                        dragPreview.sourceTrackId === track.id &&
+                        rowClips
+                          .filter((c) => dragPreview.movedClipIds.includes(c.id))
+                          .map((c) => (
+                            <div
+                              key={`ghost-${c.id}`}
+                              style={{
+                                left: `${c.startTime * zoomPxPerSec}px`,
+                                width: `${Math.max(24, c.duration * zoomPxPerSec)}px`,
+                              }}
+                              className="absolute top-1 bottom-1 rounded border border-dashed border-[#38BDF8]/40 bg-[#38BDF8]/5 pointer-events-none"
+                            />
+                          ))}
+
+                      {/* Stationary Clips + Floating Drag Preview Clips */}
+                      {(() => {
+                        const movedSet = dragPreview ? new Set(dragPreview.movedClipIds) : null;
+                        const stationary = movedSet
+                          ? rowClips.filter((c) => !movedSet.has(c.id))
+                          : rowClips;
+                        const floating =
+                          dragPreview && dragPreview.targetTrackId === track.id
+                            ? clips
+                                .filter((c) => movedSet!.has(c.id))
+                                .slice()
+                                .sort((a, b) => a.startTime - b.startTime || a.id.localeCompare(b.id))
+                                .map((c) => ({
+                                  clip: c,
+                                  displayStart: Math.max(0, roundTime3(c.startTime + dragPreview.deltaSec)),
+                                  isFloating: true,
+                                }))
+                            : [];
+                        const renderEntries = [
+                          ...stationary.map((c) => ({
+                            clip: c,
+                            displayStart: c.startTime,
+                            isFloating: false,
+                          })),
+                          ...floating,
+                        ];
+
+                        return renderEntries.map(({ clip, displayStart, isFloating }) => {
+                          const asset = assets.find((a) => a.id === clip.assetId);
+                          const isSelected = selectedClipIds.includes(clip.id);
+                          const leftPx = displayStart * zoomPxPerSec;
+                          const widthPx = Math.max(24, clip.duration * zoomPxPerSec);
+
+                          const baseColor =
+                            category === 'overlay'
+                              ? 'bg-[#0B1C32] border-[#1D9BF0]/45'
+                              : isMainVideo
+                              ? 'bg-[#0C1829] border-[#2563EB]/55'
+                              : 'bg-[#101622] border-[#475569]/55';
+
+                          const wfScale = clip.waveformDisplay?.amplitude ?? 1;
+                          const wfNormalize = clip.waveformDisplay?.normalize ?? false;
+                          const peakMax =
+                            wfNormalize && asset?.waveformPeaks?.length
+                              ? Math.max(0.05, ...asset.waveformPeaks)
+                              : 1;
+
+                          return (
+                            <div
+                              key={isFloating ? `drag-${clip.id}` : clip.id}
+                              style={{ left: `${leftPx}px`, width: `${widthPx}px` }}
+                              onPointerDown={isFloating ? undefined : (e) => startClipDrag(e, clip, track)}
+                              onClick={(e) => e.stopPropagation()}
+                              className={`absolute top-1 bottom-1 rounded border overflow-hidden flex items-center transition-colors ${
+                                isFloating
+                                  ? 'cursor-grabbing ring-2 ring-[#38BDF8] border-[#7DD3FC] opacity-95 shadow-[0_8px_24px_rgba(0,0,0,0.7)] z-30 pointer-events-none'
+                                  : toolMode === 'razor'
+                                  ? 'cursor-crosshair'
+                                  : 'cursor-grab active:cursor-grabbing'
+                              } ${baseColor} ${
+                                !isFloating && isSelected
+                                  ? 'ring-1 ring-[#38BDF8] border-[#7DD3FC] z-10'
+                                  : !isFloating
+                                  ? 'hover:border-[#38BDF8]/70'
+                                  : ''
+                              }`}
+                            >
+                              {asset?.thumbnailDataUrl && !isAudio && (
+                                <img
+                                  src={asset.thumbnailDataUrl}
+                                  alt=""
+                                  draggable={false}
+                                  className="h-full w-10 object-cover opacity-55 shrink-0 pointer-events-none border-r border-white/10"
+                                />
+                              )}
+
+                              {isAudio && asset?.waveformPeaks && (
+                                <div className="absolute inset-0 flex items-center gap-[2px] px-2 opacity-55 pointer-events-none">
+                                  {asset.waveformPeaks.map((pk, idx) => {
+                                    const pct = Math.min(
+                                      96,
+                                      Math.max(12, Math.round((pk / peakMax) * 82 * wfScale))
+                                    );
+                                    return (
+                                      <div
+                                        key={idx}
+                                        style={{ height: `${pct}%` }}
+                                        className="flex-1 rounded-full min-w-[1px] bg-[#7DD3FC]"
+                                      />
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {clip.fadeIn > 0 && (
+                                <div
+                                  style={{ width: `${Math.min(widthPx / 2, clip.fadeIn * zoomPxPerSec)}px` }}
+                                  className="absolute left-0 top-0 bottom-0 bg-gradient-to-r from-black/50 to-transparent pointer-events-none"
+                                />
+                              )}
+                              {clip.fadeOut > 0 && (
+                                <div
+                                  style={{ width: `${Math.min(widthPx / 2, clip.fadeOut * zoomPxPerSec)}px` }}
+                                  className="absolute right-0 top-0 bottom-0 bg-gradient-to-l from-black/50 to-transparent pointer-events-none"
+                                />
+                              )}
+
+                              <div className="relative z-10 px-2 min-w-0 flex-1 pointer-events-none">
+                                <div className="text-[11px] font-medium text-white truncate">
+                                  {clip.name}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-300/80 tabular-nums">
+                                  {clip.duration.toFixed(1)}s
+                                  {clip.speedMode === 'curve'
+                                    ? ` · Curve ${getClipEffectiveAverageSpeed(clip).toFixed(2)}×`
+                                    : clip.speed !== 1
+                                    ? ` · ${clip.speed.toFixed(2)}×`
+                                    : ''}
+                                  {clip.muted ? ' · Muted' : ''}
+                                </div>
+                              </div>
+
+                              {!isFloating && (
+                                <>
+                                  <div
+                                    onPointerDown={(e) => startTrimDrag(e, clip, 'left', asset, track.locked)}
+                                    className="absolute left-0 top-0 bottom-0 w-1.5 bg-white/10 hover:bg-[#38BDF8]/80 cursor-ew-resize z-20 transition-colors"
+                                    title="Drag to trim start"
+                                  />
+                                  <div
+                                    onPointerDown={(e) => startTrimDrag(e, clip, 'right', asset, track.locked)}
+                                    className="absolute right-0 top-0 bottom-0 w-1.5 bg-white/10 hover:bg-[#38BDF8]/80 cursor-ew-resize z-20 transition-colors"
+                                    title="Drag to trim end"
+                                  />
+                                </>
+                              )}
+                            </div>
+                          );
+                        });
+                      })()}
+
+                      {/* Transition Markers between adjacent visual clips */}
+                      {!isAudio &&
+                        boundaries
+                          .filter(
+                            (b) =>
+                              !dragPreview ||
+                              (!dragPreview.movedClipIds.includes(b.leftClip.id) &&
+                                !dragPreview.movedClipIds.includes(b.rightClip.id))
+                          )
+                          .map((b) => {
+                          const isSelectedMarker = selectedTransitionBoundary === b.key;
+                          return (
+                            <div
+                              key={b.key}
+                              style={{ left: `${b.boundaryTime * zoomPxPerSec}px` }}
+                              className="absolute top-0 bottom-0 z-30 -translate-x-1/2 flex items-center justify-center pointer-events-auto"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {/* Long vertical line extending through the track area */}
+                              <div
+                                className={`absolute top-0 bottom-0 w-[2px] pointer-events-none transition-colors ${
+                                  b.hasTransition
+                                    ? 'bg-[#FACC15] shadow-[0_0_8px_#FACC15]'
+                                    : isSelectedMarker
+                                    ? 'bg-[#38BDF8] shadow-[0_0_6px_#38BDF8]'
+                                    : 'bg-white/80 shadow-[0_0_4px_rgba(255,255,255,0.4)]'
+                                }`}
+                              />
+
+                              {/* Noticeably wide Center Plus (+) Button */}
+                              <button
+                                ref={(el) => {
+                                  if (el) markerButtonRefs.current.set(b.key, el);
+                                  else markerButtonRefs.current.delete(b.key);
+                                }}
+                                type="button"
+                                data-boundary-key={b.key}
+                                title={
+                                  b.hasTransition
+                                    ? `Active Transition: ${b.transitionData?.transitionId} (Click to adjust controls; double-click to replace)`
+                                    : 'Add Transition between clips'
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTransitionBoundary?.(b.key);
+                                  if (b.hasTransition) {
+                                    // Clicking active yellow marker focuses TransitionControls in the editing panel
+                                    setActivePopupBoundaryKey(null);
+                                  } else {
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setPopupAnchorRect(rect);
+                                    setActivePopupBoundaryKey(b.key);
+                                  }
+                                }}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  onSelectTransitionBoundary?.(b.key);
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setPopupAnchorRect(rect);
+                                  setActivePopupBoundaryKey(b.key);
+                                }}
+                                className={`relative z-10 w-7 h-5 rounded px-1 flex items-center justify-center font-bold text-xs transition-all shadow-md ${
+                                  b.hasTransition
+                                    ? 'bg-[#FACC15] text-[#0A0E17] border border-[#FEF08A] hover:bg-yellow-300 shadow-[0_0_10px_rgba(250,204,21,0.8)] scale-105 hover:scale-115'
+                                    : isSelectedMarker
+                                    ? 'bg-[#38BDF8] text-[#050B14] border border-[#7DD3FC] hover:scale-110 shadow-[0_0_8px_#38BDF8]'
+                                    : 'bg-[#0B0E17] text-white border border-white hover:bg-white hover:text-black hover:scale-110'
+                                }`}
+                              >
+                                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                    </div>
+                  </div>
+                </React.Fragment>
               );
             })}
 
@@ -882,16 +1517,41 @@ export const Timeline: React.FC<TimelineProps> = ({
               </div>
             )}
 
-            {/* Playhead */}
+            {/* Playhead spanning ruler and all track lanes */}
             <div
-              style={{ left: `${currentTime * zoomPxPerSec}px` }}
+              style={{
+                left: `${(isMobile ? 128 : 176) + currentTime * zoomPxPerSec}px`,
+              }}
               className="absolute top-0 bottom-0 w-px bg-[#38BDF8] z-30 pointer-events-none"
             >
-              <div className="w-2.5 h-2.5 -ml-[4.5px] bg-[#38BDF8] rotate-45 rounded-[1px]" />
+              <div className="w-2.5 h-2.5 -ml-[4.5px] bg-[#38BDF8] rotate-45 rounded-[1px] shadow-[0_0_8px_#38BDF8]" />
             </div>
           </div>
         </div>
       </div>
+
+      {/* Transition Selection Popup */}
+      {activePopupBoundaryKey && activeBoundaryInfo && (
+        <TransitionPopup
+          boundaryKey={activePopupBoundaryKey}
+          trackId={activeBoundaryInfo.trackId}
+          leftClipName={activeBoundaryInfo.leftClip.name}
+          rightClipName={activeBoundaryInfo.rightClip.name}
+          existingTransition={transitions?.[activePopupBoundaryKey]}
+          anchorRect={popupAnchorRect}
+          onApplyTransition={(key, trans) => {
+            onApplyTransition?.(key, trans);
+            setActivePopupBoundaryKey(null);
+            onSelectTransitionBoundary?.(key);
+          }}
+          onRemoveTransition={(key) => {
+            onRemoveTransition?.(key);
+            setActivePopupBoundaryKey(null);
+            onSelectTransitionBoundary?.(null);
+          }}
+          onClose={() => setActivePopupBoundaryKey(null)}
+        />
+      )}
     </div>
   );
 };

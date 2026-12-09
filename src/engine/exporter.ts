@@ -3,6 +3,11 @@ import { StudioProject } from '../types/studio';
 import { LoadedMediaMap, getClipEnvelopeGain, renderCompositeFrame } from './compositor';
 import { formatTimecode } from '../utils/mediaProbe';
 import { loadMediaBlobFromDB } from '../utils/storage';
+import {
+  buildWebAudioPlaybackRateCurve,
+  getClipEffectiveAverageSpeed,
+  getClipSourceTimeAtTimelineTime,
+} from '../utils/speedCurve';
 
 export interface VideoExportConfig {
   format: 'mp4' | 'mov' | 'webm' | 'gif';
@@ -128,10 +133,7 @@ export async function exportPDFDocument(
       if (time >= clip.startTime && time < clip.startTime + clip.duration) {
         const vid = mediaMap.videos.get(clip.assetId);
         if (vid) {
-          const offset = (time - clip.startTime) * clip.speed;
-          const srcTime = clip.reversed
-            ? Math.max(clip.sourceIn, clip.sourceOut - offset)
-            : Math.min(clip.sourceOut, clip.sourceIn + offset);
+          const srcTime = getClipSourceTimeAtTimelineTime(clip, time);
           await seekMediaTo(vid, srcTime);
         }
       }
@@ -249,7 +251,11 @@ export async function exportPDFDocument(
       doc.setFontSize(7.5);
       doc.setTextColor(100, 108, 120);
       doc.text(
-        `In ${formatTimecode(clip.startTime)} · Dur ${clip.duration.toFixed(1)}s · Speed ${clip.speed}x`,
+        `In ${formatTimecode(clip.startTime)} · Dur ${clip.duration.toFixed(1)}s · ${
+          clip.speedMode === 'curve'
+            ? `Curve ${getClipEffectiveAverageSpeed(clip).toFixed(2)}x`
+            : `Speed ${clip.speed}x`
+        }`,
         x,
         y + thumbH + 10
       );
@@ -358,7 +364,16 @@ export async function exportTimelineVideo(
           const buf = await audioCtx.decodeAudioData(await blob.arrayBuffer());
           const srcNode = audioCtx.createBufferSource();
           srcNode.buffer = buf;
-          srcNode.playbackRate.value = Math.max(0.25, Math.min(4, clip.speed));
+          if (clip.speedMode === 'curve' && clip.speedCurve && clip.speedCurve.points.length >= 2) {
+            const curveSamples = buildWebAudioPlaybackRateCurve(clip, 64);
+            srcNode.playbackRate.setValueCurveAtTime(
+              curveSamples,
+              audioCtx.currentTime + clip.startTime,
+              Math.max(0.05, clip.duration)
+            );
+          } else {
+            srcNode.playbackRate.value = Math.max(0.25, Math.min(4, clip.speed));
+          }
 
           const gainNode = audioCtx.createGain();
           const baseVol = Math.max(0, Math.min(2, clip.volume));
@@ -432,10 +447,7 @@ export async function exportTimelineVideo(
         if (elapsedSec >= clip.startTime && elapsedSec < clip.startTime + clip.duration) {
           const vid = mediaMap.videos.get(clip.assetId);
           if (vid) {
-            const offset = (elapsedSec - clip.startTime) * clip.speed;
-            const srcTime = clip.reversed
-              ? Math.max(clip.sourceIn, clip.sourceOut - offset)
-              : Math.min(clip.sourceOut, clip.sourceIn + offset);
+            const srcTime = getClipSourceTimeAtTimelineTime(clip, elapsedSec);
             await seekMediaTo(vid, srcTime);
             const track = project.tracks.find((t) => t.id === clip.trackId);
             vid.volume = getClipEnvelopeGain(clip, elapsedSec, Boolean(track?.muted));

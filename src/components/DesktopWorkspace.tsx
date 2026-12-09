@@ -38,6 +38,7 @@ import {
   MediaAsset,
   StudioProject,
   TimelineClip,
+  TimelineEffect,
   Track,
   TrackType,
 } from '../types/studio';
@@ -51,14 +52,20 @@ import { AdjustToolControls } from './AdjustToolControls';
 import { AudioPanel } from './AudioPanel';
 import { BackgroundPanel } from './BackgroundPanel';
 import { EnhancePanel } from './EnhancePanel';
+import { SpeedPanel, SpeedSubView } from './SpeedPanel';
+import { ToolGifGrid, toolGifCardClassName } from './ToolGifGrid';
+import { TransitionControls } from './TransitionControls';
+import { BoundaryTransitionData } from './TransitionPopup';
+import { DynamicToolRenderer } from './tools/DynamicToolRenderer';
 import { ADJUST_TOOLS, AdjustToolId } from '../data/adjustCatalog';
 import {
   ASPECT_RATIO_PRESETS,
   DEFAULT_TRANSFORM,
-  SPEED_PRESETS,
   createDefaultAdjustments,
 } from '../utils/presets';
+import { SpeedOperationPayload, clampSpeed, computeClipDurationForSpeedConfig } from '../utils/speedCurve';
 import { LoadedMediaMap } from '../engine/compositor';
+import { toolConfigManager } from '../engine/toolRegistry/toolConfigManager';
 
 export type EditCategory =
   | 'cut'
@@ -112,8 +119,18 @@ interface DesktopWorkspaceProps {
   onToggleTrackLock: (trackId: string) => void;
   onToggleTrackHide: (trackId: string) => void;
   onToggleTrackMute: (trackId: string) => void;
-  onImportFiles: (files: FileList | File[]) => void;
-  onAddToTimeline: (asset: MediaAsset, asOverlay: boolean) => void;
+  onImportFiles: (files: FileList | File[], options?: { targetTrackId?: string; dropTime?: number }) => void;
+  onAddToTimeline: (asset: MediaAsset, asOverlay: boolean, targetTrackId?: string) => void;
+  onDropAssetOnTrack?: (assetId: string, targetTrackId: string, dropTime: number, bypassSnap?: boolean) => void;
+  onTransferClipToTrack?: (clipId: string, targetTrackId: string, intendedStartTime: number, bypassSnap?: boolean) => void;
+  onCommitClipRelease?: (
+    clipId: string,
+    targetTrackId: string,
+    releasedStartTime: number,
+    movedClipIds?: string[],
+    pointerTimeSec?: number
+  ) => void;
+  onCompactTrack?: (trackId: string) => void;
   onToggleCompare: () => void;
   onChangeCompareSplit: (x: number) => void;
   onOpenEnhance: () => void;
@@ -125,6 +142,12 @@ interface DesktopWorkspaceProps {
   onStepFrame: (dir: -1 | 1) => void;
   onResizeTimeline: (e: React.PointerEvent<HTMLDivElement>) => void;
   onUpdateCanvas: (nextCanvas: StudioProject['canvas']) => void;
+  onApplyTransition?: (boundaryKey: string, transition: BoundaryTransitionData) => void;
+  onRemoveTransition?: (boundaryKey: string) => void;
+  onUpdateTransition?: (boundaryKey: string, updater: (t: BoundaryTransitionData) => BoundaryTransitionData) => void;
+  onApplySpeedToClip?: (clipId: string, payload: SpeedOperationPayload, recordHistory: boolean) => void;
+  onApplySpeedToAll?: (payload: SpeedOperationPayload) => void;
+  onUpdateProjectEffects?: (effects: TimelineEffect[]) => void;
 }
 
 export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
@@ -169,6 +192,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onToggleTrackMute,
   onImportFiles,
   onAddToTimeline,
+  onDropAssetOnTrack,
+  onTransferClipToTrack,
+  onCommitClipRelease,
+  onCompactTrack,
   onToggleCompare,
   onChangeCompareSplit,
   onOpenEnhance,
@@ -179,11 +206,24 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   onStepFrame,
   onResizeTimeline,
   onUpdateCanvas,
+  onApplyTransition,
+  onRemoveTransition,
+  onUpdateTransition,
+  onApplySpeedToClip,
+  onApplySpeedToAll,
+  onUpdateProjectEffects,
 }) => {
   // Cut selected automatically by default
   const [activeCategory, setActiveCategory] = useState<EditCategory>('cut');
+  const [speedView, setSpeedView] = useState<SpeedSubView>('menu');
+  const [selectedTransitionBoundary, setSelectedTransitionBoundary] = useState<string | null>(null);
+  const [openPopupBoundaryRequest, setOpenPopupBoundaryRequest] = useState<{
+    boundaryKey: string;
+    nonce: number;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedEffectId, setSelectedEffectId] = useState<string | null>(null);
+  const [selectedTimelineEffectId, setSelectedTimelineEffectId] = useState<string | null>(null);
   const [activeCutTool, setActiveCutTool] = useState<CutToolId | null>(null);
   const [activeAdjustTool, setActiveAdjustTool] = useState<AdjustToolId | null>(null);
   const [activeBackgroundTool, setActiveBackgroundTool] = useState<string | null>(null);
@@ -191,6 +231,46 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const [freezeHoldDuration, setFreezeHoldDuration] = useState<number>(2);
   const toolsScrollRef = useRef<HTMLDivElement>(null);
   const adjustControlsRef = useRef<HTMLDivElement>(null);
+
+  const handleUpdateEffect = (effectId: string, updater: (e: TimelineEffect) => TimelineEffect) => {
+    const updated = (project.effects || []).map((eff) => (eff.id === effectId ? updater(eff) : eff));
+    onUpdateProjectEffects?.(updated);
+  };
+
+  const handleDeleteEffect = (effectId: string) => {
+    const updated = (project.effects || []).filter((eff) => eff.id !== effectId);
+    onUpdateProjectEffects?.(updated);
+    if (selectedTimelineEffectId === effectId) {
+      setSelectedTimelineEffectId(null);
+    }
+  };
+
+  const handleApplyConfiguredEffect = (effectId: string) => {
+    const toolId = effectId.includes('shake')
+      ? 'tool-effect-shake'
+      : effectId.includes('glow') || effectId.includes('bloom') || effectId.includes('flare')
+      ? 'tool-effect-glow'
+      : 'tool-effect-gaussian-blur';
+    const inst = toolConfigManager.createInstance(toolId);
+    const targetTrack = selectedClip
+      ? selectedClip.trackId
+      : project.tracks.find((t) => t.type === 'video' || t.type === 'overlay')?.id || 'track-main';
+    const effectName = effectId
+      .split('-')
+      .map((s) => s.charAt(0).toUpperCase() + s.slice(1))
+      .join(' ');
+    const newEffect: TimelineEffect = {
+      id: `eff-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      effectDefinitionId: toolId,
+      name: effectName,
+      startTime: selectedClip ? selectedClip.startTime : currentTime,
+      duration: selectedClip ? Math.min(5, selectedClip.duration) : 3,
+      targetTrackId: targetTrack,
+      enabled: true,
+      toolInstanceId: inst.instanceId,
+    };
+    onUpdateProjectEffects?.([...(project.effects || []), newEffect]);
+  };
 
   useEffect(() => {
     if (activeCategory === 'adjust' && activeAdjustTool && adjustControlsRef.current) {
@@ -203,18 +283,32 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
   const isImageMedia = selectedAsset?.type === 'image';
   const isVideoMedia = selectedAsset?.type === 'video';
 
+  const selectedTransition = selectedTransitionBoundary
+    ? project.transitions?.[selectedTransitionBoundary] ?? null
+    : null;
+
+  const boundaryClips = React.useMemo(() => {
+    if (!selectedTransitionBoundary) return null;
+    const parts = selectedTransitionBoundary.split(':');
+    if (parts.length < 3) return null;
+    const left = project.clips.find((c) => c.id === parts[1]);
+    const right = project.clips.find((c) => c.id === parts[2]);
+    if (!left || !right) return null;
+    return { left, right };
+  }, [selectedTransitionBoundary, project.clips]);
+
   const row1Categories: Array<{ id: EditCategory; label: string; icon: React.ReactNode }> = [
-    { id: 'cut', label: 'Cut', icon: <Scissors className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'effects', label: 'Effects', icon: <Sparkles className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'adjust', label: 'Adjust', icon: <Sliders className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'audio', label: 'Audio', icon: <Volume2 className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'speed', label: 'Speed', icon: <Gauge className="w-4 h-4 text-[#38BDF8]" /> },
+    { id: 'cut', label: 'Cut', icon: <Scissors className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'effects', label: 'Effects', icon: <Sparkles className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'adjust', label: 'Adjust', icon: <Sliders className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'audio', label: 'Audio', icon: <Volume2 className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'speed', label: 'Speed', icon: <Gauge className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
   ];
 
   const row2Categories: Array<{ id: EditCategory; label: string; icon: React.ReactNode }> = [
-    { id: 'filters', label: 'Filters', icon: <Palette className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'background', label: 'Background', icon: <UserCheck className="w-4 h-4 text-[#38BDF8]" /> },
-    { id: 'enhance', label: 'Enhance', icon: <Zap className="w-4 h-4 text-[#38BDF8]" /> },
+    { id: 'filters', label: 'Filters', icon: <Palette className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'background', label: 'Background', icon: <UserCheck className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
+    { id: 'enhance', label: 'Enhance', icon: <Zap className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" /> },
   ];
 
   const categories: Array<{ id: EditCategory; label: string; icon: React.ReactNode }> = [
@@ -471,14 +565,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#06070A] select-none overflow-hidden">
-      {/* Upper Workspace: Left Editing Panel (widens slightly to 46% for Effects Library) | Right Preview Monitor */}
+      {/* Upper Workspace: Left Editing Panel (45%) | Right Preview Monitor (55%) */}
       <div className="flex-1 flex flex-row min-h-0">
-        {/* Left Editing Panel */}
-        <div
-          className={`${
-            isWideLibrary ? 'w-[46%]' : 'w-[40%]'
-          } h-full flex flex-col border-r border-[#161C27] bg-[#0A0D13] min-w-0`}
-        >
+        {/* Left Editing Panel: 45% width */}
+        <div className="w-[45%] shrink-0 h-full flex flex-col border-r border-[#161C27] bg-[#0A0D13] min-w-0 overflow-hidden">
           {/* Top Search + Horizontal Category Navigation Bar */}
           <div className="px-3 py-2 border-b border-[#161C27] bg-[#080B12] space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
@@ -525,16 +615,19 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             </div>
 
             {/* Two-Row Horizontal Category Navigation Bar */}
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               {/* Row 1: Cut, Effects, Adjust, Audio, Speed */}
-              <div className="flex items-center gap-2 overflow-x-auto px-0.5 scrollbar-none">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {row1Categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => setActiveCategory(cat.id)}
+                    onClick={() => {
+                      setActiveCategory(cat.id);
+                      if (cat.id === 'speed') setSpeedView('menu');
+                    }}
                     title={cat.label}
-                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                       activeCategory === cat.id
                         ? 'bg-[#1D283A] text-[#7DD3FC] border border-[#38BDF8]/40 shadow-sm'
                         : 'bg-[#0E131D] text-slate-400 hover:text-white border border-[#18202E]'
@@ -547,14 +640,14 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
 
               {/* Row 2: Filters, Background, Enhance */}
-              <div className="flex items-center gap-2 overflow-x-auto px-0.5 scrollbar-none">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {row2Categories.map((cat) => (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => setActiveCategory(cat.id)}
                     title={cat.label}
-                    className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
                       activeCategory === cat.id
                         ? 'bg-[#1D283A] text-[#7DD3FC] border border-[#38BDF8]/40 shadow-sm'
                         : 'bg-[#0E131D] text-slate-400 hover:text-white border border-[#18202E]'
@@ -573,6 +666,44 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
             ref={toolsScrollRef}
             className="flex-1 overflow-y-auto px-5 pt-2.5 pb-4 space-y-2.5"
           >
+            {/* Active Transition Controls (Contextual Inspector) */}
+            {selectedTransitionBoundary && selectedTransition && boundaryClips && (
+              <div className="mb-3 p-3 rounded-xl bg-[#090E18] border border-[#21354D] space-y-2.5 shadow-xl">
+                <div className="flex items-center justify-between pb-1.5 border-b border-[#162335]">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#FACC15] ring-2 ring-[#FACC15]/40 shadow-[0_0_8px_#FACC15]" />
+                    <span className="text-xs font-bold text-white uppercase tracking-wider">
+                      Transition Controls
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedTransitionBoundary(null)}
+                    className="text-[11px] text-slate-400 hover:text-white px-2 py-0.5 rounded bg-[#121A28] border border-[#1A283C] transition-colors"
+                  >
+                    Done
+                  </button>
+                </div>
+                <TransitionControls
+                  boundaryKey={selectedTransitionBoundary}
+                  leftClipName={boundaryClips.left.name}
+                  rightClipName={boundaryClips.right.name}
+                  transitionData={selectedTransition}
+                  onUpdateTransition={onUpdateTransition ?? (() => {})}
+                  onRemoveTransition={(key) => {
+                    onRemoveTransition?.(key);
+                    setSelectedTransitionBoundary(null);
+                  }}
+                  onOpenPopup={() =>
+                    setOpenPopupBoundaryRequest({
+                      boundaryKey: selectedTransitionBoundary,
+                      nonce: Date.now(),
+                    })
+                  }
+                />
+              </div>
+            )}
+
             {/* Selected Category Heading */}
             <div className="flex items-center justify-between pb-1.5 border-b border-[#161C27]">
               <div className="text-xs font-bold text-[#7DD3FC] uppercase tracking-wider">
@@ -584,6 +715,8 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                   ? 'Background Tools'
                   : activeCategory === 'enhance'
                   ? 'AI Enhance Studio'
+                  : activeCategory === 'speed'
+                  ? 'Speed'
                   : `${categories.find((c) => c.id === activeCategory)?.label ?? 'Cut'} Tools`}
               </div>
               {activeCategory === 'adjust' && selectedClip && (
@@ -599,7 +732,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               )}
             </div>
 
-            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'adjust' && activeCategory !== 'audio' && activeCategory !== 'cut' && activeCategory !== 'filters' && activeCategory !== 'background' && activeCategory !== 'enhance' ? (
+            {!selectedClip && activeCategory !== 'aspect' && activeCategory !== 'effects' && activeCategory !== 'adjust' && activeCategory !== 'audio' && activeCategory !== 'speed' && activeCategory !== 'cut' && activeCategory !== 'filters' && activeCategory !== 'background' && activeCategory !== 'enhance' ? (
               <div className="py-8 px-4 text-center space-y-2.5">
                 <div className="w-10 h-10 mx-auto rounded-xl bg-[#111722] border border-[#1F293B] flex items-center justify-center text-slate-400">
                   <Film className="w-5 h-5 text-[#38BDF8]" />
@@ -613,10 +746,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             ) : null}
 
-            {/* CUT CATEGORY TOOLS (7 Tools in 3-Column Grid with Professional Animated GIF Previews) */}
+            {/* CUT CATEGORY TOOLS (7 Tools in 4-Column Grid with Animated GIF Previews) */}
             {activeCategory === 'cut' && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2.5">
+                <ToolGifGrid>
                   {(
                     [
                       {
@@ -685,11 +818,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                           onClick={() =>
                             setActiveCutTool((prev) => (prev === tool.id ? null : tool.id))
                           }
-                          className={`group flex flex-col p-2 rounded-lg border text-left transition-all ${
-                            isSelected
-                              ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
-                              : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                          }`}
+                          className={toolGifCardClassName(isSelected)}
                         >
                           <CutToolGifPreview
                             toolId={tool.id}
@@ -697,16 +826,16 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                             label={tool.name}
                             isPanelVisible={activeCategory === 'cut'}
                           />
-                          <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0">
+                          <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0 w-full">
                             {tool.icon}
-                            <span className="text-[11px] font-semibold text-white truncate">
+                            <span className="text-[11px] font-medium leading-tight text-white truncate">
                               {tool.name}
                             </span>
                           </div>
                         </button>
                       );
                     })}
-                </div>
+                </ToolGifGrid>
 
                 {/* Contextual Controls for Selected Cut Tool */}
                 {activeCutTool && (
@@ -1086,21 +1215,55 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             )}
 
-            {/* EFFECTS LIBRARY (Main text navigation + Dedicated 4-Column Category Views) */}
+            {/* EFFECTS LIBRARY (Main text navigation + Dedicated 4-Column Category Views or Configuration Dashboard) */}
             {activeCategory === 'effects' && (
-              <EffectsLibrary
-                searchQuery={searchQuery}
-                selectedEffectId={selectedEffectId}
-                onSelectEffect={setSelectedEffectId}
-                isPanelVisible={activeCategory === 'effects'}
-                scrollContainerRef={toolsScrollRef}
-              />
+              selectedEffectId ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between pb-1.5 border-b border-[#18202F]">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEffectId(null)}
+                      className="text-xs text-slate-300 hover:text-white flex items-center gap-1 px-2.5 py-1 rounded bg-[#0D1420] border border-[#1C293E]"
+                    >
+                      ← Back to Effects
+                    </button>
+                    <span className="text-[11px] text-[#38BDF8] font-mono truncate max-w-[180px]">
+                      {selectedClip ? `Target: ${selectedClip.name}` : 'Target: Effects Lane'}
+                    </span>
+                  </div>
+
+                  <DynamicToolRenderer
+                    toolId={
+                      selectedEffectId.includes('shake')
+                        ? 'tool-effect-shake'
+                        : selectedEffectId.includes('glow') ||
+                          selectedEffectId.includes('bloom') ||
+                          selectedEffectId.includes('flare')
+                        ? 'tool-effect-glow'
+                        : 'tool-effect-gaussian-blur'
+                    }
+                    onApply={() => {
+                      handleApplyConfiguredEffect(selectedEffectId);
+                      setSelectedEffectId(null);
+                    }}
+                    onBack={() => setSelectedEffectId(null)}
+                  />
+                </div>
+              ) : (
+                <EffectsLibrary
+                  searchQuery={searchQuery}
+                  selectedEffectId={selectedEffectId}
+                  onSelectEffect={setSelectedEffectId}
+                  isPanelVisible={activeCategory === 'effects'}
+                  scrollContainerRef={toolsScrollRef}
+                />
+              )
             )}
 
-            {/* ADJUST CATEGORY TOOLS (13 Tools in 3-Column Cut-Style Grid with Animated GIF Previews) */}
+            {/* ADJUST CATEGORY TOOLS (13 Tools in 4-Column Grid with Animated GIF Previews) */}
             {activeCategory === 'adjust' && (
               <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2.5">
+                <ToolGifGrid>
                   {ADJUST_TOOLS.filter((t) =>
                     !searchQuery.trim()
                       ? true
@@ -1116,11 +1279,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                         onClick={() =>
                           setActiveAdjustTool((prev) => (prev === tool.id ? null : tool.id))
                         }
-                        className={`group flex flex-col p-2 rounded-lg border text-left transition-all ${
-                          isSelected
-                            ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
-                            : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                        }`}
+                        className={toolGifCardClassName(isSelected)}
                       >
                         <AdjustGifPreview
                           toolId={tool.id}
@@ -1128,9 +1287,9 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                           label={tool.name}
                           isPanelVisible={activeCategory === 'adjust'}
                         />
-                        <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0">
+                        <div className="flex items-center gap-1.5 mt-1.5 px-0.5 min-w-0 w-full">
                           {getAdjustIcon(tool.id)}
-                          <span className="text-[11px] font-semibold text-white truncate flex-1">
+                          <span className="text-[11px] font-medium leading-tight text-white truncate flex-1">
                             {tool.name}
                           </span>
                           {modified && (
@@ -1143,7 +1302,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                       </button>
                     );
                   })}
-                </div>
+                </ToolGifGrid>
 
                 {/* Contextual Controls for Selected Adjustment Tool */}
                 {activeAdjustTool && (
@@ -1171,32 +1330,56 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               />
             )}
 
-            {/* SPEED CATEGORY TOOLS (3-Column Grid) */}
-            {activeCategory === 'speed' && selectedClip && (
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-3 gap-2.5">
-                  {SPEED_PRESETS.map((spd) => (
-                    <button
-                      key={spd}
-                      type="button"
-                      onClick={() =>
-                        onUpdateClip(selectedClip.id, (c) => ({ ...c, speed: spd }))
-                      }
-                      className={`group flex flex-col px-2.5 py-2 rounded-lg border text-left transition-all ${
-                        Math.abs(selectedClip.speed - spd) < 0.02
-                          ? 'bg-[#1D9BF0]/20 border-[#38BDF8] text-white ring-1 ring-[#38BDF8]'
-                          : 'bg-[#0D121B] border-[#1A2230] text-slate-300 hover:border-[#324058]'
-                      }`}
-                    >
-                      {renderToolThumbnail('speed', String(spd))}
-                      <div className="flex items-center gap-1.5 mt-1.5">
-                        <Gauge className="w-3.5 h-3.5 text-[#38BDF8]" />
-                        <span className="text-[11px] font-semibold text-white truncate">{spd}× Speed</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
+            {/* SPEED CATEGORY TOOLS (Normal Speed & Speed Curve) */}
+            {activeCategory === 'speed' && (
+              <SpeedPanel
+                project={project}
+                selectedClip={selectedClip}
+                selectedAsset={selectedAsset}
+                currentTime={currentTime}
+                speedView={speedView}
+                onChangeSpeedView={setSpeedView}
+                onApplySpeedToClip={(clipId, payload, recordHistory) => {
+                  if (onApplySpeedToClip) {
+                    onApplySpeedToClip(clipId, payload, recordHistory);
+                  } else {
+                    onUpdateClip(
+                      clipId,
+                      (c) => ({
+                        ...c,
+                        speedMode: payload.speedMode,
+                        speed: clampSpeed(payload.normalSpeed),
+                        speedCurve: payload.speedCurve ?? c.speedCurve,
+                        duration: computeClipDurationForSpeedConfig(
+                          c,
+                          payload.speedMode,
+                          payload.normalSpeed,
+                          payload.speedCurve
+                        ),
+                      }),
+                      recordHistory
+                    );
+                  }
+                }}
+                onApplySpeedToAll={(payload) => {
+                  if (onApplySpeedToAll) {
+                    onApplySpeedToAll(payload);
+                  } else if (selectedClip) {
+                    onUpdateClip(selectedClip.id, (c) => ({
+                      ...c,
+                      speedMode: payload.speedMode,
+                      speed: clampSpeed(payload.normalSpeed),
+                      speedCurve: payload.speedCurve ?? c.speedCurve,
+                      duration: computeClipDurationForSpeedConfig(
+                        c,
+                        payload.speedMode,
+                        payload.normalSpeed,
+                        payload.speedCurve
+                      ),
+                    }));
+                  }
+                }}
+              />
             )}
 
             {/* FILTERS LIBRARY (Main text navigation + Dedicated Responsive Category Views) */}
@@ -1206,6 +1389,28 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                 selectedClip={selectedClip}
                 isAudioOnly={selectedAsset?.type === 'audio'}
                 onPatchAdjustments={patchAdjustments}
+                onApplyToAllClips={(patch) => {
+                  const eligible = project.clips.filter((c) => {
+                    const a = project.assets.find((ast) => ast.id === c.assetId);
+                    return a?.type === 'video' || a?.type === 'image';
+                  });
+                  eligible.forEach((c) => {
+                    onUpdateClip(
+                      c.id,
+                      (clip) => ({
+                        ...clip,
+                        adjustments: { ...clip.adjustments, ...patch },
+                      }),
+                      true
+                    );
+                  });
+                }}
+                eligibleClipCount={
+                  project.clips.filter((c) => {
+                    const a = project.assets.find((ast) => ast.id === c.assetId);
+                    return a?.type === 'video' || a?.type === 'image';
+                  }).length
+                }
                 isPanelVisible={activeCategory === 'filters'}
                 scrollContainerRef={toolsScrollRef}
               />
@@ -1274,7 +1479,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
               </div>
             )}
 
-            {/* ENHANCE CATEGORY TOOLS (3-Column Grid with 9 Professional AI Enhancement Tools) */}
+            {/* ENHANCE CATEGORY TOOLS (4-Column Grid with 9 Professional AI Enhancement Tools) */}
             {activeCategory === 'enhance' && (
               <EnhancePanel
                 searchQuery={searchQuery}
@@ -1284,18 +1489,15 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
                 onSelectEnhanceTool={setActiveEnhanceTool}
                 compareEnabled={compareEnabled}
                 onToggleCompare={onToggleCompare}
+                onOpenEnhanceStudio={onOpenEnhance}
                 isPanelVisible={activeCategory === 'enhance'}
               />
             )}
           </div>
         </div>
 
-        {/* Right Preview Monitor (adjusts cleanly to 54% when Effects Library is open, 60% otherwise) */}
-        <div
-          className={`${
-            isWideLibrary ? 'w-[54%]' : 'w-[60%]'
-          } h-full flex flex-col min-w-0 bg-[#040507]`}
-        >
+        {/* Right Preview Monitor: 55% width */}
+        <div className="w-[55%] flex-1 h-full flex flex-col min-w-0 bg-[#040507]">
           <VideoPreview
             project={project}
             currentTime={currentTime}
@@ -1316,7 +1518,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
         </div>
       </div>
 
-      {/* Vertical Drag-Resize Splitter for Timeline */}
+      {/* Vertical Drag-Resize Splitter for Timeline (Preserves resizing up and down) */}
       <div
         onPointerDown={onResizeTimeline}
         title="Drag to resize timeline height"
@@ -1324,7 +1526,7 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
       />
 
       {/* Lower Workspace: Timeline stretching across entire available workspace width */}
-      <div style={{ height: `${timelineHeight}px` }} className="w-full shrink-0">
+      <div style={{ height: `${timelineHeight}px` }} className="w-full shrink-0 min-h-0 overflow-hidden flex flex-col">
         <Timeline
           tracks={project.tracks}
           clips={project.clips}
@@ -1336,6 +1538,17 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           canUndo={canUndo}
           canRedo={canRedo}
           hasClipboard={hasClipboard}
+          effects={project.effects}
+          selectedEffectId={selectedTimelineEffectId}
+          onSelectEffect={setSelectedTimelineEffectId}
+          onUpdateEffect={handleUpdateEffect}
+          onDeleteEffect={handleDeleteEffect}
+          transitions={project.transitions}
+          selectedTransitionBoundary={selectedTransitionBoundary}
+          openPopupRequest={openPopupBoundaryRequest}
+          onSelectTransitionBoundary={setSelectedTransitionBoundary}
+          onApplyTransition={onApplyTransition}
+          onRemoveTransition={onRemoveTransition}
           onSeek={onSeek}
           onSelectClips={onSelectClips}
           onUpdateClip={onUpdateClip}
@@ -1357,6 +1570,10 @@ export const DesktopWorkspace: React.FC<DesktopWorkspaceProps> = ({
           onUpdateTrack={onUpdateTrack}
           onUpdateTrackClips={onUpdateTrackClips}
           onImportFiles={onImportFiles}
+          onDropAssetOnTrack={onDropAssetOnTrack}
+          onTransferClipToTrack={onTransferClipToTrack}
+          onCommitClipRelease={onCommitClipRelease}
+          onCompactTrack={onCompactTrack}
           onToggleTrackLock={onToggleTrackLock}
           onToggleTrackHide={onToggleTrackHide}
           onToggleTrackMute={onToggleTrackMute}

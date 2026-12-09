@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { RotateCcw, Zap } from 'lucide-react';
+import { RotateCcw, Zap, Sparkles } from 'lucide-react';
 import {
   ENHANCE_TOOLS_CATALOG,
   EnhanceToolItem,
 } from '../data/enhanceCatalog';
 import { TimelineClip } from '../types/studio';
 import { EnhanceGifPreview } from './EnhanceGifPreview';
+import { ToolGifGrid, toolGifCardClassName } from './ToolGifGrid';
 
 interface EnhancePanelProps {
   searchQuery: string;
@@ -15,6 +16,7 @@ interface EnhancePanelProps {
   onSelectEnhanceTool: (toolId: string | null) => void;
   compareEnabled: boolean;
   onToggleCompare: () => void;
+  onOpenEnhanceStudio?: () => void;
   isPanelVisible: boolean;
 }
 
@@ -26,6 +28,7 @@ export const EnhancePanel: React.FC<EnhancePanelProps> = ({
   onSelectEnhanceTool,
   compareEnabled,
   onToggleCompare,
+  onOpenEnhanceStudio,
   isPanelVisible,
 }) => {
   const [strength, setStrength] = useState<number>(75);
@@ -173,13 +176,26 @@ export const EnhancePanel: React.FC<EnhancePanelProps> = ({
                 <span>Reset</span>
               </button>
             </div>
+
+            {onOpenEnhanceStudio && selectedClip && (
+              <div className="pt-2 border-t border-[#161E2D] flex justify-end">
+                <button
+                  type="button"
+                  onClick={onOpenEnhanceStudio}
+                  className="inline-flex items-center gap-1.5 py-1.5 px-3 rounded-lg bg-[#1D9BF0] hover:bg-[#38BDF8] text-[#040810] text-xs font-semibold transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Launch Enhancement Studio
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
 
-      {/* Three-Column Enhance Tool Grid */}
+      {/* Four-Column Enhance Tool Grid */}
       <div className="space-y-2">
-        <div className="grid grid-cols-3 gap-2.5">
+        <ToolGifGrid>
           {filteredTools.map((tool) => {
             const isSelected = activeEnhanceTool === tool.id;
             return (
@@ -188,11 +204,7 @@ export const EnhancePanel: React.FC<EnhancePanelProps> = ({
                 type="button"
                 title={tool.description}
                 onClick={() => onSelectEnhanceTool(isSelected ? null : tool.id)}
-                className={`group flex flex-col p-2 rounded-lg border text-left transition-all ${
-                  isSelected
-                    ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
-                    : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                }`}
+                className={toolGifCardClassName(isSelected)}
               >
                 <EnhanceGifPreview
                   toolId={tool.id}
@@ -200,13 +212,13 @@ export const EnhancePanel: React.FC<EnhancePanelProps> = ({
                   name={tool.name}
                   isPanelVisible={isPanelVisible}
                 />
-                <span className="mt-1.5 text-[11px] font-semibold text-white truncate w-full px-0.5">
+                <span className="mt-1.5 text-[11px] font-medium leading-tight text-white truncate w-full px-0.5">
                   {tool.name}
                 </span>
               </button>
             );
           })}
-        </div>
+        </ToolGifGrid>
       </div>
     </div>
   );

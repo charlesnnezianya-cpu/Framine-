@@ -198,6 +198,29 @@ export interface WaveformDisplayConfig {
   normalize: boolean;
 }
 
+export type SpeedMode = 'normal' | 'curve';
+
+export type SpeedCurvePresetId =
+  | 'custom'
+  | 'montage'
+  | 'hero'
+  | 'bullet-time'
+  | 'flash-in'
+  | 'flash-out';
+
+export interface SpeedCurvePoint {
+  id: string;
+  position: number; // 0.0 to 1.0 normalized timeline progress along clip
+  speed: number; // 0.25 to 2.0 playback speed multiplier
+  handleTension?: number; // 0 to 1 (0 = crisp/linear corner, 1 = smooth ease)
+  interpolation?: 'smooth' | 'linear';
+}
+
+export interface SpeedCurveConfig {
+  presetId: SpeedCurvePresetId;
+  points: SpeedCurvePoint[];
+}
+
 export interface TimelineClip {
   id: string;
   trackId: string;
@@ -207,7 +230,9 @@ export interface TimelineClip {
   duration: number; // timeline duration in seconds
   sourceIn: number; // source media start offset in seconds
   sourceOut: number; // source media end offset in seconds
-  speed: number; // 0.25 to 4
+  speed: number; // 0.25 to 2.0 normal playback rate
+  speedMode?: SpeedMode;
+  speedCurve?: SpeedCurveConfig;
   reversed: boolean;
   volume: number; // 0 to 2
   fadeIn: number; // seconds
@@ -227,6 +252,17 @@ export interface ProjectCanvas {
   fps: number;
 }
 
+export interface TimelineEffect {
+  id: string;
+  effectDefinitionId: string;
+  name: string;
+  startTime: number;
+  duration: number;
+  targetTrackId: string;
+  enabled: boolean;
+  toolInstanceId: string;
+}
+
 export interface StudioProject {
   id: string;
   name: string;
@@ -237,6 +273,14 @@ export interface StudioProject {
   assets: MediaAsset[];
   tracks: Track[];
   clips: TimelineClip[];
+  effects?: TimelineEffect[];
+  transitions?: Record<string, {
+    transitionId: string;
+    duration: number;
+    intensity?: number;
+    direction?: 'left' | 'right' | 'up' | 'down';
+    easing?: string;
+  }>;
   customPresets: ColorPreset[];
 }
 

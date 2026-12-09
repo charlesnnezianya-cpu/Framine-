@@ -7,6 +7,7 @@ import {
   EffectItem,
 } from '../data/effectsCatalog';
 import { EffectGifPreview } from './EffectGifPreview';
+import { ToolGifGrid, toolGifCardClassName } from './ToolGifGrid';
 
 interface EffectsLibraryProps {
   searchQuery: string;
@@ -246,7 +247,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+                <ToolGifGrid>
                   {globalEffectMatches.map(({ effect, categoryTitle }) => {
                     const isSelected = selectedEffectId === effect.id;
                     return (
@@ -255,11 +256,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                         type="button"
                         onClick={() => handleSelectSearchResult(effect)}
                         title={`${effect.name} (${categoryTitle})`}
-                        className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                          isSelected
-                            ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/40'
-                            : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                        }`}
+                        className={toolGifCardClassName(isSelected)}
                       >
                         <EffectGifPreview
                           effectId={effect.id}
@@ -281,7 +278,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                       </button>
                     );
                   })}
-                </div>
+                </ToolGifGrid>
               )}
             </div>
           </div>
@@ -313,7 +310,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
             </div>
           </div>
 
-          {/* Responsive horizontal GIF grid (~6-7 per row on wider panels, wrapping naturally) */}
+          {/* Four-column animated GIF grid for individual effects */}
           {activeCategoryEffects.length === 0 ? (
             <div className="py-6 text-center">
               <p className="text-xs text-slate-400">
@@ -321,7 +318,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+            <ToolGifGrid>
               {activeCategoryEffects.map((effect) => {
                 const isSelected = selectedEffectId === effect.id;
                 return (
@@ -335,11 +332,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                       onSelectEffect(isSelected ? null : effect.id)
                     }
                     title={effect.name}
-                    className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                      isSelected
-                        ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50'
-                        : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                    }`}
+                    className={toolGifCardClassName(isSelected)}
                   >
                     <EffectGifPreview
                       effectId={effect.id}
@@ -358,7 +351,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                   </button>
                 );
               })}
-            </div>
+            </ToolGifGrid>
           )}
 
           {/* Cross-category matches when searching while inside an individual category */}
@@ -369,7 +362,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                   Matches in Other Categories
                 </span>
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+              <ToolGifGrid>
                 {otherCategoryMatches.map(({ effect, categoryTitle }) => {
                   const isSelected = selectedEffectId === effect.id;
                   return (
@@ -378,11 +371,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                       type="button"
                       onClick={() => handleSelectSearchResult(effect)}
                       title={`${effect.name} (${categoryTitle})`}
-                      className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                        isSelected
-                          ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/40'
-                          : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                      }`}
+                      className={toolGifCardClassName(isSelected)}
                     >
                       <EffectGifPreview
                         effectId={effect.id}
@@ -404,7 +393,7 @@ export const EffectsLibrary: React.FC<EffectsLibraryProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </ToolGifGrid>
             </div>
           )}
         </section>

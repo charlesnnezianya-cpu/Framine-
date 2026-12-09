@@ -196,10 +196,16 @@ export const MediaLibraryPanel: React.FC<MediaLibraryPanelProps> = ({
           filtered.map((asset) => (
             <div
               key={asset.id}
+              draggable={!asset.missing}
+              onDragStart={(e) => {
+                if (asset.missing) return;
+                e.dataTransfer.setData('application/x-framine-asset-id', asset.id);
+                e.dataTransfer.effectAllowed = 'copy';
+              }}
               className={`group rounded-lg border p-2.5 transition-colors ${
                 asset.missing
                   ? 'bg-[#0C1524] border-[#1D9BF0]/50'
-                  : 'bg-[#0E121A] border-[#1A2230] hover:border-[#2C3A52]'
+                  : 'bg-[#0E121A] border-[#1A2230] hover:border-[#2C3A52] cursor-grab active:cursor-grabbing'
               }`}
             >
               <div className="flex items-start gap-2.5">

@@ -44,12 +44,31 @@ import {
 import { formatBytes, probeMediaFile } from './utils/mediaProbe';
 import {
   createAutoTrack,
+  ensureMainAndPrimaryOverlay,
   inferCanvasFromVisualAsset,
   normalizeLoadedProject,
   normalizeTrackCategory,
+  placeAssetAtTrackPosition,
   placeExistingAssetOnTimeline,
   placeImportedAssetsOnProject,
+  sortTracksTopToBottom,
 } from './utils/trackPlacement';
+import {
+  compactVisualTrackClips,
+  deleteClipsWithRipple,
+  pruneStaleTransitions,
+  resolveTrackOverlapsAfterPlacement,
+  roundTime3,
+  snapVisualClipOnRelease,
+  transferClipBetweenTracks,
+} from './utils/timelineMagnetic';
+import {
+  SpeedOperationPayload,
+  applySpeedOperationToProject,
+  clampSpeed,
+  getClipInstantSpeedAtTimelineTime,
+  getClipSourceTimeAtTimelineTime,
+} from './utils/speedCurve';
 import { LoadedMediaMap, getClipEnvelopeGain } from './engine/compositor';
 import { computeTimelineDuration, triggerBlobDownload } from './engine/exporter';
 import { MediaLibraryPanel } from './components/MediaLibraryPanel';
@@ -99,7 +118,14 @@ export default function App() {
   );
   const [leftPanelWidth, setLeftPanelWidth] = useState(248);
   const [rightPanelWidth, setRightPanelWidth] = useState(296);
-  const [timelineHeight, setTimelineHeight] = useState(205);
+  // Default timeline height: 35% of available editor workspace height
+  const [timelineHeight, setTimelineHeight] = useState<number>(() => {
+    if (typeof window !== 'undefined') {
+      const availableH = window.innerHeight - 48; // minus 48px header
+      return Math.max(160, Math.round(availableH * 0.35));
+    }
+    return 260;
+  });
 
   // Before/After comparison state
   const [compareEnabled, setCompareEnabled] = useState(false);
@@ -317,17 +343,46 @@ export default function App() {
       const track = project.tracks.find((t) => t.id === clip.trackId);
       if (!track) continue;
       if (currentTime >= clip.startTime && currentTime < clip.startTime + clip.duration) {
-        const offset = (currentTime - clip.startTime) * clip.speed;
-        const srcTime = clip.reversed
-          ? Math.max(clip.sourceIn, clip.sourceOut - offset)
-          : Math.min(clip.sourceOut, clip.sourceIn + offset);
+        const srcTime = getClipSourceTimeAtTimelineTime(clip, currentTime);
+        const instantSpeed = getClipInstantSpeedAtTimelineTime(clip, currentTime);
         const gain = getClipEnvelopeGain(clip, currentTime, track.muted);
         activeAssetTimes.set(clip.assetId, {
           srcTime,
-          speed: clip.speed,
+          speed: instantSpeed,
           gain,
           reversed: clip.reversed,
         });
+      }
+    }
+
+    // Keep adjacent transition video frames decoded when playhead is inside a transition window
+    if (project.transitions) {
+      for (const [key, trans] of Object.entries(project.transitions)) {
+        const parts = key.split(':');
+        if (parts.length < 3) continue;
+        const left = project.clips.find((c) => c.id === parts[1]);
+        const right = project.clips.find((c) => c.id === parts[2]);
+        if (!left || !right) continue;
+        const boundaryTime = left.startTime + left.duration;
+        const half = trans.duration / 2;
+        if (currentTime >= boundaryTime - half && currentTime <= boundaryTime + half) {
+          if (!activeAssetTimes.has(left.assetId)) {
+            activeAssetTimes.set(left.assetId, {
+              srcTime: left.reversed ? left.sourceIn : left.sourceOut,
+              speed: getClipInstantSpeedAtTimelineTime(left, boundaryTime),
+              gain: 0,
+              reversed: left.reversed,
+            });
+          }
+          if (!activeAssetTimes.has(right.assetId)) {
+            activeAssetTimes.set(right.assetId, {
+              srcTime: right.reversed ? right.sourceOut : right.sourceIn,
+              speed: getClipInstantSpeedAtTimelineTime(right, boundaryTime),
+              gain: 0,
+              reversed: right.reversed,
+            });
+          }
+        }
       }
     }
 
@@ -374,11 +429,14 @@ export default function App() {
         }
       }
     }
-  }, [currentTime, isPlaying, project.clips, project.tracks, mediaVersion]);
+  }, [currentTime, isPlaying, project.clips, project.tracks, project.transitions, mediaVersion]);
 
-  // Import multiple media files safely
+  // Import multiple media files safely (optionally onto a specific track and timeline position)
   const handleImportFiles = useCallback(
-    async (fileList: FileList | File[]) => {
+    async (
+      fileList: FileList | File[],
+      options?: { targetTrackId?: string; dropTime?: number }
+    ) => {
       const files = Array.from(fileList);
       if (files.length === 0) return;
 
@@ -430,8 +488,13 @@ export default function App() {
           const { nextProject, lastClipId } = placeImportedAssetsOnProject(
             prev,
             newAssets,
-            currentTime,
-            { allowAutoCanvasAdapt: !canvasManuallyConfiguredRef.current }
+            options?.dropTime ?? currentTime,
+            {
+              allowAutoCanvasAdapt: !canvasManuallyConfiguredRef.current,
+              targetTrackId: options?.targetTrackId,
+              snapEnabled,
+              zoomPxPerSec,
+            }
           );
           placedClipId = lastClipId;
           return nextProject;
@@ -444,12 +507,12 @@ export default function App() {
         );
       }
     },
-    [commitProject, currentTime, isMobileLayout, notify]
+    [commitProject, currentTime, isMobileLayout, notify, snapEnabled, zoomPxPerSec]
   );
 
   // Add asset to timeline (Main Track, Overlay N, or Audio N)
   const handleAddToTimeline = useCallback(
-    (asset: MediaAsset, asOverlay: boolean) => {
+    (asset: MediaAsset, asOverlay: boolean, targetTrackId?: string) => {
       let createdClipId: string | null = null;
       commitProject((prev) => {
         const shouldAdaptCanvas =
@@ -463,7 +526,8 @@ export default function App() {
           baseProj,
           asset,
           asOverlay,
-          currentTime
+          currentTime,
+          { targetTrackId, snapEnabled, zoomPxPerSec }
         );
         createdClipId = clipId;
         return nextProject;
@@ -473,7 +537,87 @@ export default function App() {
       }
       if (isMobileLayout) setMobileSheet('none');
     },
-    [commitProject, currentTime, isMobileLayout]
+    [commitProject, currentTime, isMobileLayout, snapEnabled, zoomPxPerSec]
+  );
+
+  // Drop an existing media asset directly onto a timeline track lane
+  const handleDropAssetOnTrack = useCallback(
+    (assetId: string, targetTrackId: string, dropTime: number, bypassSnap = false) => {
+      let createdClipId: string | null = null;
+      commitProject((prev) => {
+        const asset = prev.assets.find((a) => a.id === assetId);
+        if (!asset) return prev;
+        const placed = placeAssetAtTrackPosition(prev, asset, targetTrackId, dropTime, {
+          snapEnabled,
+          zoomPxPerSec,
+          bypassSnap,
+        });
+        if (!placed) return prev;
+        createdClipId = placed.clipId;
+        return placed.nextProject;
+      });
+      if (createdClipId) {
+        setSelectedClipIds([createdClipId]);
+      }
+    },
+    [commitProject, snapEnabled, zoomPxPerSec]
+  );
+
+  // Transfer an existing clip between compatible visual tracks with magnetic left attachment
+  const handleTransferClipToTrack = useCallback(
+    (clipId: string, targetTrackId: string, intendedStartTime: number, bypassSnap = false) => {
+      commitProject((prev) =>
+        transferClipBetweenTracks({
+          project: prev,
+          clipId,
+          targetTrackId,
+          intendedStartTime,
+          snapEnabled,
+          zoomPxPerSec,
+          bypassSnap,
+        })
+      );
+    },
+    [commitProject, snapEnabled, zoomPxPerSec]
+  );
+
+  // Commit drag release on same or destination visual/audio track with zero-point anchoring & reordering
+  const handleCommitClipRelease = useCallback(
+    (
+      clipId: string,
+      targetTrackId: string,
+      releasedStartTime: number,
+      movedClipIds?: string[],
+      pointerTimeSec?: number
+    ) => {
+      commitProject((prev) =>
+        snapVisualClipOnRelease({
+          project: prev,
+          movedClipId: clipId,
+          movedClipIds,
+          targetTrackId,
+          releasedStartTime,
+          pointerTimeSec,
+        })
+      );
+    },
+    [commitProject]
+  );
+
+  // Compact a single visual track after trimming to prevent unwanted empty gaps
+  const handleCompactTrack = useCallback(
+    (trackId: string) => {
+      commitProject((prev) => {
+        const nextClips = compactVisualTrackClips(prev.clips, prev.tracks, trackId);
+        const nextTransitions = pruneStaleTransitions(prev.transitions, prev.tracks, nextClips);
+        return {
+          ...prev,
+          clips: nextClips,
+          transitions: nextTransitions,
+        };
+      });
+    },
+    [commitProject]
   );
 
   // Replace or relink asset preserving timeline clips
@@ -551,21 +695,36 @@ export default function App() {
           nextClips.push(clip);
           continue;
         }
-        const leftDur = currentTime - clip.startTime;
-        const rightDur = clip.duration - leftDur;
-        const splitSourceTime = clip.sourceIn + leftDur * clip.speed;
+        const leftDur = roundTime3(currentTime - clip.startTime);
+        const rightDur = roundTime3(clip.duration - leftDur);
+        const splitSourceTime = roundTime3(getClipSourceTimeAtTimelineTime(clip, currentTime));
+        const isCurved = clip.speedMode === 'curve';
 
         const leftClip: TimelineClip = {
           ...clip,
-          duration: Number(leftDur.toFixed(3)),
-          sourceOut: Number(splitSourceTime.toFixed(3)),
+          duration: leftDur,
+          sourceOut: splitSourceTime,
+          ...(isCurved
+            ? {
+                speedMode: 'normal' as const,
+                speed: clampSpeed((splitSourceTime - clip.sourceIn) / Math.max(0.05, leftDur)),
+                speedCurve: undefined,
+              }
+            : {}),
         };
         const rightClip: TimelineClip = {
           ...clip,
           id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          startTime: Number(currentTime.toFixed(3)),
-          duration: Number(rightDur.toFixed(3)),
-          sourceIn: Number(splitSourceTime.toFixed(3)),
+          startTime: roundTime3(leftClip.startTime + leftClip.duration),
+          duration: rightDur,
+          sourceIn: splitSourceTime,
+          ...(isCurved
+            ? {
+                speedMode: 'normal' as const,
+                speed: clampSpeed((clip.sourceOut - splitSourceTime) / Math.max(0.05, rightDur)),
+                speedCurve: undefined,
+              }
+            : {}),
         };
         nextClips.push(leftClip, rightClip);
         newIds.push(rightClip.id);
@@ -579,75 +738,118 @@ export default function App() {
   const handleTrimEdgeToPlayhead = useCallback(
     (edge: 'left' | 'right') => {
       if (selectedClipIds.length === 0) return;
-      commitProject((prev) => ({
-        ...prev,
-        clips: prev.clips.map((c) => {
+      commitProject((prev) => {
+        const touchedTrackIds = new Set<string>();
+        let nextClips = prev.clips.map((c) => {
           if (!selectedClipIds.includes(c.id)) return c;
           if (edge === 'left' && currentTime > c.startTime && currentTime < c.startTime + c.duration - 0.2) {
+            touchedTrackIds.add(c.trackId);
             const dt = currentTime - c.startTime;
+            const nextSourceIn =
+              c.speedMode === 'curve'
+                ? roundTime3(getClipSourceTimeAtTimelineTime(c, currentTime))
+                : Number((c.sourceIn + dt * c.speed).toFixed(3));
             return {
               ...c,
               startTime: Number(currentTime.toFixed(3)),
               duration: Number((c.duration - dt).toFixed(3)),
-              sourceIn: Number((c.sourceIn + dt * c.speed).toFixed(3)),
+              sourceIn: nextSourceIn,
             };
           }
           if (edge === 'right' && currentTime > c.startTime + 0.2 && currentTime < c.startTime + c.duration) {
+            touchedTrackIds.add(c.trackId);
             const newDur = currentTime - c.startTime;
+            const nextSourceOut =
+              c.speedMode === 'curve'
+                ? roundTime3(getClipSourceTimeAtTimelineTime(c, currentTime))
+                : Number((c.sourceIn + newDur * c.speed).toFixed(3));
             return {
               ...c,
               duration: Number(newDur.toFixed(3)),
-              sourceOut: Number((c.sourceIn + newDur * c.speed).toFixed(3)),
+              sourceOut: nextSourceOut,
             };
           }
           return c;
-        }),
-      }));
+        });
+        for (const tid of touchedTrackIds) {
+          nextClips = compactVisualTrackClips(nextClips, prev.tracks, tid);
+        }
+        return {
+          ...prev,
+          clips: nextClips,
+          transitions: pruneStaleTransitions(prev.transitions, prev.tracks, nextClips),
+        };
+      });
     },
     [commitProject, currentTime, selectedClipIds]
   );
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedClipIds.length === 0) return;
-    commitProject((prev) => ({
-      ...prev,
-      clips: prev.clips.filter((c) => !selectedClipIds.includes(c.id)),
-    }));
+    commitProject((prev) => deleteClipsWithRipple(prev, selectedClipIds, true));
     setSelectedClipIds([]);
   }, [commitProject, selectedClipIds]);
 
+  const handleApplyTransition = useCallback(
+    (
+      boundaryKey: string,
+      transition: {
+        transitionId: string;
+        duration: number;
+        intensity?: number;
+        direction?: 'left' | 'right' | 'up' | 'down';
+        easing?: string;
+      }
+    ) => {
+      commitProject((prev) => ({
+        ...prev,
+        transitions: {
+          ...(prev.transitions || {}),
+          [boundaryKey]: transition,
+        },
+      }));
+    },
+    [commitProject]
+  );
+
+  const handleRemoveTransition = useCallback(
+    (boundaryKey: string) => {
+      commitProject((prev) => {
+        if (!prev.transitions || !prev.transitions[boundaryKey]) return prev;
+        const next = { ...prev.transitions };
+        delete next[boundaryKey];
+        return {
+          ...prev,
+          transitions: next,
+        };
+      });
+    },
+    [commitProject]
+  );
+
+  const handleUpdateTransition = useCallback(
+    (
+      boundaryKey: string,
+      updater: (t: any) => any
+    ) => {
+      commitProject((prev) => {
+        const current = prev.transitions?.[boundaryKey];
+        if (!current) return prev;
+        return {
+          ...prev,
+          transitions: {
+            ...(prev.transitions || {}),
+            [boundaryKey]: updater(current),
+          },
+        };
+      });
+    },
+    [commitProject]
+  );
+
   const handleRippleDeleteSelected = useCallback(() => {
     if (selectedClipIds.length === 0) return;
-    commitProject((prev) => {
-      const removed = prev.clips.filter((c) => selectedClipIds.includes(c.id));
-      if (removed.length === 0) return prev;
-      let nextClips = prev.clips.filter((c) => !selectedClipIds.includes(c.id));
-
-      const byTrack = new Map<string, TimelineClip[]>();
-      for (const rc of removed) {
-        const list = byTrack.get(rc.trackId) ?? [];
-        list.push(rc);
-        byTrack.set(rc.trackId, list);
-      }
-
-      for (const [trackId, trackRemoved] of byTrack.entries()) {
-        const sortedDesc = [...trackRemoved].sort((a, b) => b.startTime - a.startTime);
-        for (const rc of sortedDesc) {
-          const gapEnd = rc.startTime + rc.duration;
-          nextClips = nextClips.map((c) => {
-            if (c.trackId === trackId && c.startTime >= gapEnd - 0.005) {
-              return {
-                ...c,
-                startTime: Number(Math.max(0, c.startTime - rc.duration).toFixed(3)),
-              };
-            }
-            return c;
-          });
-        }
-      }
-
-      return { ...prev, clips: nextClips };
-    });
+    commitProject((prev) => deleteClipsWithRipple(prev, selectedClipIds, true));
     setSelectedClipIds([]);
     notify('Ripple deleted selection and closed gap');
   }, [commitProject, notify, selectedClipIds]);
@@ -673,10 +875,18 @@ export default function App() {
       id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       startTime: Number((currentTime + (c.startTime - minStart)).toFixed(3)),
     }));
-    commitProject((prev) => ({
-      ...prev,
-      clips: [...prev.clips, ...pasted],
-    }));
+    commitProject((prev) => {
+      let nextClips = [...prev.clips, ...pasted];
+      for (const p of pasted) {
+        nextClips = resolveTrackOverlapsAfterPlacement(nextClips, p.trackId, p.id);
+        nextClips = compactVisualTrackClips(nextClips, prev.tracks, p.trackId);
+      }
+      return {
+        ...prev,
+        clips: nextClips,
+        transitions: pruneStaleTransitions(prev.transitions, prev.tracks, nextClips),
+      };
+    });
     setSelectedClipIds(pasted.map((c) => c.id));
   }, [clipboardClips, commitProject, currentTime]);
 
@@ -688,10 +898,18 @@ export default function App() {
       id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       startTime: Number((c.startTime + c.duration).toFixed(3)),
     }));
-    commitProject((prev) => ({
-      ...prev,
-      clips: [...prev.clips, ...dupes],
-    }));
+    commitProject((prev) => {
+      let nextClips = [...prev.clips, ...dupes];
+      for (const d of dupes) {
+        nextClips = resolveTrackOverlapsAfterPlacement(nextClips, d.trackId, d.id);
+        nextClips = compactVisualTrackClips(nextClips, prev.tracks, d.trackId);
+      }
+      return {
+        ...prev,
+        clips: nextClips,
+        transitions: pruneStaleTransitions(prev.transitions, prev.tracks, nextClips),
+      };
+    });
     setSelectedClipIds(dupes.map((c) => c.id));
   }, [commitProject, project.clips, selectedClipIds]);
 
@@ -726,21 +944,36 @@ export default function App() {
         ) {
           return prev;
         }
-        const leftDur = splitTime - target.startTime;
-        const rightDur = target.duration - leftDur;
-        const splitSourceTime = target.sourceIn + leftDur * target.speed;
+        const leftDur = roundTime3(splitTime - target.startTime);
+        const rightDur = roundTime3(target.duration - leftDur);
+        const splitSourceTime = roundTime3(getClipSourceTimeAtTimelineTime(target, splitTime));
+        const isCurved = target.speedMode === 'curve';
 
         const leftClip: TimelineClip = {
           ...target,
-          duration: Number(leftDur.toFixed(3)),
-          sourceOut: Number(splitSourceTime.toFixed(3)),
+          duration: leftDur,
+          sourceOut: splitSourceTime,
+          ...(isCurved
+            ? {
+                speedMode: 'normal' as const,
+                speed: clampSpeed((splitSourceTime - target.sourceIn) / Math.max(0.05, leftDur)),
+                speedCurve: undefined,
+              }
+            : {}),
         };
         const rightClip: TimelineClip = {
           ...target,
           id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-          startTime: Number(splitTime.toFixed(3)),
-          duration: Number(rightDur.toFixed(3)),
-          sourceIn: Number(splitSourceTime.toFixed(3)),
+          startTime: roundTime3(leftClip.startTime + leftClip.duration),
+          duration: rightDur,
+          sourceIn: splitSourceTime,
+          ...(isCurved
+            ? {
+                speedMode: 'normal' as const,
+                speed: clampSpeed((target.sourceOut - splitSourceTime) / Math.max(0.05, rightDur)),
+                speedCurve: undefined,
+              }
+            : {}),
         };
         setSelectedClipIds([rightClip.id]);
         return {
@@ -748,6 +981,31 @@ export default function App() {
           clips: prev.clips.flatMap((c) => (c.id === clipId ? [leftClip, rightClip] : [c])),
         };
       });
+    },
+    [commitProject]
+  );
+
+  const handleApplySpeedToClip = useCallback(
+    (clipId: string, payload: SpeedOperationPayload, recordHistory = true) => {
+      commitProject(
+        (prev) =>
+          applySpeedOperationToProject(prev, payload, {
+            scope: 'single',
+            clipId,
+          }),
+        recordHistory
+      );
+    },
+    [commitProject]
+  );
+
+  const handleApplySpeedToAll = useCallback(
+    (payload: SpeedOperationPayload) => {
+      commitProject((prev) =>
+        applySpeedOperationToProject(prev, payload, {
+          scope: 'all',
+        })
+      );
     },
     [commitProject]
   );
@@ -769,12 +1027,12 @@ export default function App() {
         }
         const targetTrack = visualTracks[targetIdx];
         notify(`Moved clip to ${targetTrack.name}`);
-        return {
-          ...prev,
-          clips: prev.clips.map((c) =>
-            c.id === clipId ? { ...c, trackId: targetTrack.id } : c
-          ),
-        };
+        return snapVisualClipOnRelease({
+          project: prev,
+          movedClipId: clipId,
+          targetTrackId: targetTrack.id,
+          releasedStartTime: clip.startTime,
+        });
       });
     },
     [commitProject, notify]
@@ -783,24 +1041,30 @@ export default function App() {
   const handlePromoteOverlay = useCallback(
     (clipId: string) => {
       commitProject((prev) => {
+        const clip = prev.clips.find((c) => c.id === clipId);
         const primaryTrack = prev.tracks.find((t) => t.type === 'video' && !t.locked);
-        if (!primaryTrack) return prev;
+        if (!clip || !primaryTrack) return prev;
+        const sourceTrackId = clip.trackId;
         const primaryClips = prev.clips.filter((c) => c.trackId === primaryTrack.id && c.id !== clipId);
         const endOfPrimary =
           primaryClips.length > 0 ? Math.max(...primaryClips.map((c) => c.startTime + c.duration)) : 0;
 
+        let nextClips = prev.clips.map((c) =>
+          c.id === clipId
+            ? {
+                ...c,
+                trackId: primaryTrack.id,
+                startTime: endOfPrimary,
+                transform: { ...c.transform, x: 0, y: 0, scale: 1 },
+              }
+            : c
+        );
+        nextClips = compactVisualTrackClips(nextClips, prev.tracks, sourceTrackId);
+        nextClips = compactVisualTrackClips(nextClips, prev.tracks, primaryTrack.id);
         return {
           ...prev,
-          clips: prev.clips.map((c) =>
-            c.id === clipId
-              ? {
-                  ...c,
-                  trackId: primaryTrack.id,
-                  startTime: endOfPrimary,
-                  transform: { ...c.transform, x: 0, y: 0, scale: 1 },
-                }
-              : c
-          ),
+          clips: nextClips,
+          transitions: pruneStaleTransitions(prev.transitions, prev.tracks, nextClips),
         };
       });
       notify('Overlay promoted to primary video track');
@@ -1100,6 +1364,10 @@ export default function App() {
     (type: TrackType) => {
       commitProject((prev) => {
         const category = normalizeTrackCategory(type);
+        if (category === 'overlay' && !prev.tracks.some((t) => t.type === 'video')) {
+          const ensured = ensureMainAndPrimaryOverlay(prev.tracks);
+          return { ...prev, tracks: ensured.tracks };
+        }
         const kind =
           category === 'audio'
             ? 'audio'
@@ -1107,7 +1375,7 @@ export default function App() {
             ? 'main'
             : 'overlay';
         const { tracks } = createAutoTrack(prev.tracks, kind);
-        return { ...prev, tracks };
+        return { ...prev, tracks: sortTracksTopToBottom(tracks) };
       });
     },
     [commitProject]
@@ -1417,8 +1685,8 @@ export default function App() {
             />
           </div>
 
-          {/* Horizontally Scrollable Touch Timeline */}
-          <div className="flex-1 min-h-[175px] overflow-hidden">
+          {/* Horizontally and Vertically Scrollable Touch Timeline */}
+          <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
             <Timeline
               tracks={project.tracks}
               clips={project.clips}
@@ -1479,6 +1747,11 @@ export default function App() {
                   tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, muted: !t.muted } : t)),
                 }))
               }
+              onImportFiles={handleImportFiles}
+              onDropAssetOnTrack={handleDropAssetOnTrack}
+              onTransferClipToTrack={handleTransferClipToTrack}
+              onCommitClipRelease={handleCommitClipRelease}
+              onCompactTrack={handleCompactTrack}
               onTriggerImportMedia={triggerGlobalImport}
               onOpenAudioStudio={() => setAudioModalOpen(true)}
             />
@@ -1647,6 +1920,12 @@ export default function App() {
               record
             )
           }
+          onUpdateProjectEffects={(effects) =>
+            commitProject((prev) => ({
+              ...prev,
+              effects,
+            }))
+          }
           onSplitAtPlayhead={handleSplitAtPlayhead}
           onSplitClipAtTime={handleSplitClipAtTime}
           onTrimLeftToPlayhead={() => handleTrimEdgeToPlayhead('left')}
@@ -1685,6 +1964,10 @@ export default function App() {
           }
           onImportFiles={handleImportFiles}
           onAddToTimeline={handleAddToTimeline}
+          onDropAssetOnTrack={handleDropAssetOnTrack}
+          onTransferClipToTrack={handleTransferClipToTrack}
+          onCommitClipRelease={handleCommitClipRelease}
+          onCompactTrack={handleCompactTrack}
           onToggleCompare={() => setCompareEnabled((c) => !c)}
           onChangeCompareSplit={setCompareSplitX}
           onOpenEnhance={() => setEnhanceModalOpen(true)}
@@ -1700,9 +1983,10 @@ export default function App() {
             e.preventDefault();
             const startY = e.clientY;
             const origH = timelineHeight;
+            const maxH = typeof window !== 'undefined' ? Math.round((window.innerHeight - 48) * 0.75) : 550;
             const onMove = (ev: PointerEvent) => {
               const dy = startY - ev.clientY;
-              setTimelineHeight(Math.max(150, Math.min(420, origH + dy)));
+              setTimelineHeight(Math.max(140, Math.min(maxH, origH + dy)));
             };
             const onUp = () => {
               window.removeEventListener('pointermove', onMove);
@@ -1716,6 +2000,11 @@ export default function App() {
             commitProject((prev) => ({ ...prev, canvas: nextCanvas }));
             notify(`Canvas set to ${nextCanvas.width}×${nextCanvas.height} (${nextCanvas.aspectRatioId})`);
           }}
+          onApplyTransition={handleApplyTransition}
+          onRemoveTransition={handleRemoveTransition}
+          onUpdateTransition={handleUpdateTransition}
+          onApplySpeedToClip={handleApplySpeedToClip}
+          onApplySpeedToAll={handleApplySpeedToAll}
         />
       )}
 

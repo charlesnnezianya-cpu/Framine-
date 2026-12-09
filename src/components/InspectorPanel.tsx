@@ -39,6 +39,13 @@ import {
   DEFAULT_TRANSFORM,
   SPEED_PRESETS,
 } from '../utils/presets';
+import {
+  MAX_SPEED,
+  MIN_SPEED,
+  clampSpeed,
+  computeClipDurationForSpeedConfig,
+  getClipEffectiveAverageSpeed,
+} from '../utils/speedCurve';
 import { segmentationService } from '../engine/segmentation';
 
 export type InspectorTab = 'transform' | 'effects' | 'audio';
@@ -346,14 +353,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   };
 
   const handleSpeedChange = (newSpeed: number) => {
-    const clamped = Math.max(0.25, Math.min(4, newSpeed));
+    const clamped = clampSpeed(newSpeed);
     onUpdateClip(clip.id, (c) => {
-      const sourceSpan = Math.max(0.1, c.sourceOut - c.sourceIn);
-      const nextDuration = isImage ? c.duration : Math.max(0.2, sourceSpan / clamped);
+      const nextDuration = computeClipDurationForSpeedConfig(c, 'normal', clamped);
       return {
         ...c,
+        speedMode: 'normal',
         speed: clamped,
-        duration: Number(nextDuration.toFixed(3)),
+        duration: nextDuration,
       };
     });
   };
@@ -705,7 +712,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <CollapsibleCategory
                 title="Speed & Direction"
                 defaultOpen={false}
-                badgeText={`${clip.speed.toFixed(2)}×`}
+                badgeText={
+                  clip.speedMode === 'curve'
+                    ? `Curve · ${getClipEffectiveAverageSpeed(clip).toFixed(2)}×`
+                    : `${clip.speed.toFixed(2)}×`
+                }
                 onReset={() => {
                   handleSpeedChange(1);
                   onUpdateClip(clip.id, (c) => ({ ...c, reversed: false }));
@@ -730,10 +741,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
                 <SliderRow
                   label="Custom Speed"
-                  value={clip.speed}
+                  value={clampSpeed(clip.speed)}
                   defaultValue={1}
-                  min={0.25}
-                  max={4}
+                  min={MIN_SPEED}
+                  max={MAX_SPEED}
                   step={0.05}
                   unit="×"
                   onChange={handleSpeedChange}

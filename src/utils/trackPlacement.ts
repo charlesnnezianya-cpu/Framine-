@@ -13,9 +13,70 @@ import {
   DEFAULT_BG_REMOVAL,
   DEFAULT_TRANSFORM,
 } from './presets';
+import {
+  attachClipLeftBoundary,
+  compactVisualTrackClips,
+  resolveTrackOverlapsAfterPlacement,
+  roundTime3,
+} from './timelineMagnetic';
 
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function normalizeTrackCategory(type: TrackType): 'video' | 'overlay' | 'audio' {
+  if (type === 'voiceover') return 'audio';
+  return type;
+}
+
+export function parseOverlayNumber(name: string): number | null {
+  const m = /overlay\s+(\d+)/i.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
+export function parseAudioNumber(name: string): number | null {
+  const m = /(?:audio|voice)\s*(\d+)/i.exec(name);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Enforces exact vertical timeline track order from TOP to BOTTOM:
+ * 1. Highest overlay tracks (Overlay N, ..., Overlay 2)
+ * 2. Overlay 1 (immediately above Main Track)
+ * 3. Main Track (type: 'video')
+ * 4. Audio tracks (Audio 1, Audio 2, ...) at the very bottom
+ *
+ * Preserves track IDs so clip ownership and positions are never mutated.
+ */
+export function sortTracksTopToBottom(tracks: Track[]): Track[] {
+  const indexed = tracks.map((t, idx) => ({ t, idx }));
+  const overlays = indexed
+    .filter((x) => normalizeTrackCategory(x.t.type) === 'overlay')
+    .sort((a, b) => {
+      const na = parseOverlayNumber(a.t.name);
+      const nb = parseOverlayNumber(b.t.name);
+      if (na !== null && nb !== null && na !== nb) return nb - na; // Highest Overlay N on top, Overlay 1 just above Main Track
+      if (na !== null && nb === null) return -1;
+      if (na === null && nb !== null) return 1;
+      return b.idx - a.idx;
+    })
+    .map((x) => x.t);
+
+  const mains = indexed
+    .filter((x) => normalizeTrackCategory(x.t.type) === 'video')
+    .map((x) => x.t);
+
+  const audios = indexed
+    .filter((x) => normalizeTrackCategory(x.t.type) === 'audio')
+    .sort((a, b) => {
+      const na = parseAudioNumber(a.t.name);
+      const nb = parseAudioNumber(b.t.name);
+      if (na !== null && nb !== null && na !== nb) return na - nb;
+      return a.idx - b.idx;
+    })
+    .map((x) => x.t);
+
+  return [...overlays, ...mains, ...audios];
 }
 
 /**
@@ -78,8 +139,57 @@ export function inferCanvasFromVisualAsset(
 }
 
 /**
- * Normalizes any legacy empty default project loaded from IndexedDB so empty projects
- * do not show stale pre-populated empty tracks.
+ * Ensures Main Track exists and exactly ONE primary Overlay 1 exists immediately above Main Track.
+ * Never automatically creates Overlay 2, Overlay 3, or duplicate overlays.
+ */
+export function ensureMainAndPrimaryOverlay(existingTracks: Track[]): {
+  mainTrack: Track;
+  overlay1Track: Track;
+  tracks: Track[];
+} {
+  let working = [...existingTracks];
+
+  let mainTrack = working.find((t) => t.type === 'video');
+  if (!mainTrack) {
+    mainTrack = {
+      id: makeId('track-main'),
+      name: 'Main Track',
+      type: 'video',
+      locked: false,
+      hidden: false,
+      muted: false,
+    };
+    working.push(mainTrack);
+  }
+
+  let overlay1Track =
+    working.find((t) => t.type === 'overlay' && parseOverlayNumber(t.name) === 1) ??
+    working.find((t) => t.type === 'overlay');
+
+  if (!overlay1Track) {
+    overlay1Track = {
+      id: makeId('track-overlay'),
+      name: 'Overlay 1',
+      type: 'overlay',
+      locked: false,
+      hidden: false,
+      muted: false,
+    };
+    working.push(overlay1Track);
+  }
+
+  return {
+    mainTrack,
+    overlay1Track,
+    tracks: sortTracksTopToBottom(working),
+  };
+}
+
+/**
+ * Normalizes loaded projects:
+ * - Clears legacy pre-populated empty tracks if project has 0 clips.
+ * - Ensures any project with visual tracks has Overlay 1 immediately above Main Track
+ *   and enforces top-to-bottom track ordering without modifying clip ownership or positions.
  */
 export function normalizeLoadedProject(proj: StudioProject): StudioProject {
   const legacyDefaultIds = new Set([
@@ -96,14 +206,22 @@ export function normalizeLoadedProject(proj: StudioProject): StudioProject {
   if (allLegacyDefault) {
     return { ...proj, tracks: [] };
   }
-  return proj;
+
+  if (proj.tracks.length === 0) return proj;
+
+  const hasMain = proj.tracks.some((t) => t.type === 'video');
+  const nextTracks = hasMain
+    ? ensureMainAndPrimaryOverlay(proj.tracks).tracks
+    : sortTracksTopToBottom(proj.tracks);
+
+  return { ...proj, tracks: nextTracks };
 }
 
 /**
- * Creates a new automatic track following strict FRAMINE track rules:
- * - First visual track -> "Main Track" (type: 'video')
- * - Subsequent visual tracks -> "Overlay 1", "Overlay 2", ... (type: 'overlay')
- * - Audio tracks -> "Audio 1", "Audio 2", ... (type: 'audio')
+ * Creates a new automatic track following strict FRAMINE track order rules:
+ * - Main Track ('main') -> 'Main Track' (video), only one primary main track
+ * - Overlay ('overlay') -> 'Overlay 1', 'Overlay 2', ... stacked above lower overlays
+ * - Audio ('audio') -> 'Audio 1', 'Audio 2', ... placed at the bottom below Main Track
  */
 export function createAutoTrack(
   existingTracks: Track[],
@@ -112,6 +230,10 @@ export function createAutoTrack(
   const nextTracks = [...existingTracks];
 
   if (kind === 'main') {
+    const existingMain = nextTracks.find((t) => t.type === 'video');
+    if (existingMain) {
+      return { track: existingMain, tracks: sortTracksTopToBottom(nextTracks) };
+    }
     const track: Track = {
       id: makeId('track-main'),
       name: 'Main Track',
@@ -120,143 +242,186 @@ export function createAutoTrack(
       hidden: false,
       muted: false,
     };
-    const firstAudioIdx = nextTracks.findIndex((t) => t.type === 'audio' || t.type === 'voiceover');
-    if (firstAudioIdx === -1) nextTracks.push(track);
-    else nextTracks.splice(firstAudioIdx, 0, track);
-    return { track, tracks: nextTracks };
+    nextTracks.push(track);
+    return { track, tracks: sortTracksTopToBottom(nextTracks) };
   }
 
   if (kind === 'overlay') {
-    const overlayCount = nextTracks.filter((t) => t.type === 'overlay').length;
+    const existingOverlays = nextTracks.filter((t) => t.type === 'overlay');
+    const maxNum = existingOverlays.reduce((max, t, idx) => {
+      const parsed = parseOverlayNumber(t.name);
+      return Math.max(max, parsed ?? idx + 1);
+    }, 0);
+    const nextNum = maxNum + 1;
     const track: Track = {
       id: makeId('track-overlay'),
-      name: `Overlay ${overlayCount + 1}`,
+      name: `Overlay ${nextNum}`,
       type: 'overlay',
       locked: false,
       hidden: false,
       muted: false,
     };
-    nextTracks.unshift(track);
-    return { track, tracks: nextTracks };
+    nextTracks.push(track);
+    return { track, tracks: sortTracksTopToBottom(nextTracks) };
   }
 
-  const audioCount = nextTracks.filter((t) => t.type === 'audio' || t.type === 'voiceover').length;
+  const existingAudios = nextTracks.filter((t) => normalizeTrackCategory(t.type) === 'audio');
+  const maxAudioNum = existingAudios.reduce((max, t, idx) => {
+    const parsed = parseAudioNumber(t.name);
+    return Math.max(max, parsed ?? idx + 1);
+  }, 0);
   const track: Track = {
     id: makeId('track-audio'),
-    name: `Audio ${audioCount + 1}`,
+    name: `Audio ${maxAudioNum + 1}`,
     type: 'audio',
     locked: false,
     hidden: false,
     muted: false,
   };
   nextTracks.push(track);
-  return { track, tracks: nextTracks };
+  return { track, tracks: sortTracksTopToBottom(nextTracks) };
+}
+
+function buildClipFromAsset(asset: MediaAsset, trackId: string, startTime: number): TimelineClip {
+  const dur = Math.max(0.5, asset.duration || 5);
+  return {
+    id: makeId('clip'),
+    trackId,
+    assetId: asset.id,
+    name: asset.name,
+    startTime: roundTime3(startTime),
+    duration: dur,
+    sourceIn: 0,
+    sourceOut: dur,
+    speed: 1,
+    reversed: false,
+    volume: 1,
+    fadeIn: 0,
+    fadeOut: 0,
+    muted: false,
+    transform: { ...DEFAULT_TRANSFORM },
+    adjustments: { ...DEFAULT_ADJUSTMENTS },
+    bgRemoval: { ...DEFAULT_BG_REMOVAL },
+  };
 }
 
 /**
- * Applies automatic timeline track creation & clip placement when importing media assets:
- * - First visual asset creates Main Track and is placed on Main Track.
- * - Additional visual assets create Overlay 1, Overlay 2, ... and are placed on their overlay track.
- * - Audio assets create Audio 1, Audio 2, ... and are placed on their audio track.
+ * Places imported media assets onto the timeline:
+ * - Visual assets with NO explicit targetTrackId go onto Main Track with magnetic left-side
+ *   attachment, while ensuring ONE empty Overlay 1 lane sits immediately above Main Track.
+ *   Never auto-creates Overlay 2 or higher.
+ * - Visual assets dropped onto a specific track (e.g., Overlay 1 or Overlay 2) attach magnetically on that track.
+ * - Audio assets go onto an Audio track at the bottom below Main Track.
  */
 export function placeImportedAssetsOnProject(
   prev: StudioProject,
   newAssets: MediaAsset[],
   playheadTime: number,
-  options?: { allowAutoCanvasAdapt?: boolean; appendThumbnail?: boolean }
+  options?: {
+    allowAutoCanvasAdapt?: boolean;
+    appendThumbnail?: boolean;
+    targetTrackId?: string;
+    snapEnabled?: boolean;
+    zoomPxPerSec?: number;
+  }
 ): { nextProject: StudioProject; lastClipId: string | null } {
   let tracks = [...prev.tracks];
-  const clips = [...prev.clips];
+  let clips = [...prev.clips];
   let canvas = prev.canvas;
   let adaptedCanvas = false;
   let lastClipId: string | null = null;
+  const zoomPxPerSec = options?.zoomPxPerSec ?? 60;
+  let runningIntendedTime = Math.max(0, playheadTime);
+
+  const explicitTargetTrack = options?.targetTrackId
+    ? tracks.find((t) => t.id === options.targetTrackId && !t.locked)
+    : undefined;
 
   for (const asset of newAssets) {
     if (asset.type === 'audio') {
-      const created = createAutoTrack(tracks, 'audio');
-      tracks = created.tracks;
+      const targetAudioTrack =
+        explicitTargetTrack && normalizeTrackCategory(explicitTargetTrack.type) === 'audio'
+          ? explicitTargetTrack
+          : (() => {
+              const existingEmptyAudio = tracks.find(
+                (t) =>
+                  normalizeTrackCategory(t.type) === 'audio' &&
+                  !t.locked &&
+                  !clips.some((c) => c.trackId === t.id)
+              );
+              if (existingEmptyAudio) return existingEmptyAudio;
+              const created = createAutoTrack(tracks, 'audio');
+              tracks = created.tracks;
+              return created.track;
+            })();
 
-      const clip: TimelineClip = {
-        id: makeId('clip'),
-        trackId: created.track.id,
-        assetId: asset.id,
-        name: asset.name,
-        startTime: Number(Math.max(0, playheadTime).toFixed(3)),
-        duration: Math.max(0.5, asset.duration || 5),
-        sourceIn: 0,
-        sourceOut: Math.max(0.5, asset.duration || 5),
-        speed: 1,
-        reversed: false,
-        volume: 1,
-        fadeIn: 0,
-        fadeOut: 0,
-        muted: false,
-        transform: { ...DEFAULT_TRANSFORM },
-        adjustments: { ...DEFAULT_ADJUSTMENTS },
-        bgRemoval: { ...DEFAULT_BG_REMOVAL },
-      };
-      clips.push(clip);
+      const clip = buildClipFromAsset(asset, targetAudioTrack.id, runningIntendedTime);
+      clips = [...clips, clip];
+      runningIntendedTime = roundTime3(clip.startTime + clip.duration);
+      lastClipId = clip.id;
+    } else if (
+      explicitTargetTrack &&
+      normalizeTrackCategory(explicitTargetTrack.type) !== 'audio'
+    ) {
+      if (!tracks.some((t) => t.type === 'overlay')) {
+        const ensured = ensureMainAndPrimaryOverlay(tracks);
+        tracks = ensured.tracks;
+      }
+      const dur = Math.max(0.5, asset.duration || 5);
+      const snap = attachClipLeftBoundary({
+        clips,
+        tracks,
+        targetTrackId: explicitTargetTrack.id,
+        intendedStartTime: runningIntendedTime,
+        clipDuration: dur,
+        snapEnabled: true,
+        zoomPxPerSec,
+        mode: 'drop',
+      });
+      const clip = buildClipFromAsset(asset, explicitTargetTrack.id, snap.startTime);
+      clips = resolveTrackOverlapsAfterPlacement([...clips, clip], explicitTargetTrack.id, clip.id);
+      clips = compactVisualTrackClips(clips, tracks, explicitTargetTrack.id);
+      const placed = clips.find((c) => c.id === clip.id) ?? clip;
+      runningIntendedTime = roundTime3(placed.startTime + placed.duration);
       lastClipId = clip.id;
     } else {
-      const hasMainTrack = tracks.some((t) => t.type === 'video');
-      if (!hasMainTrack) {
-        const created = createAutoTrack(tracks, 'main');
-        tracks = created.tracks;
+      const hadNoVisualClips = !clips.some((c) => {
+        const tr = tracks.find((t) => t.id === c.trackId);
+        return tr && normalizeTrackCategory(tr.type) !== 'audio';
+      });
+      const ensured = ensureMainAndPrimaryOverlay(tracks);
+      tracks = ensured.tracks;
+      const mainTrack = ensured.mainTrack;
 
-        if (options?.allowAutoCanvasAdapt && !adaptedCanvas && prev.clips.length === 0) {
-          canvas = inferCanvasFromVisualAsset(asset, canvas);
-          adaptedCanvas = true;
-        }
-
-        const clip: TimelineClip = {
-          id: makeId('clip'),
-          trackId: created.track.id,
-          assetId: asset.id,
-          name: asset.name,
-          startTime: 0,
-          duration: Math.max(0.5, asset.duration || 5),
-          sourceIn: 0,
-          sourceOut: Math.max(0.5, asset.duration || 5),
-          speed: 1,
-          reversed: false,
-          volume: 1,
-          fadeIn: 0,
-          fadeOut: 0,
-          muted: false,
-          transform: { ...DEFAULT_TRANSFORM },
-          adjustments: { ...DEFAULT_ADJUSTMENTS },
-          bgRemoval: { ...DEFAULT_BG_REMOVAL },
-        };
-        clips.push(clip);
-        lastClipId = clip.id;
-      } else {
-        const created = createAutoTrack(tracks, 'overlay');
-        tracks = created.tracks;
-
-        const clip: TimelineClip = {
-          id: makeId('clip'),
-          trackId: created.track.id,
-          assetId: asset.id,
-          name: asset.name,
-          startTime: Number(Math.max(0, playheadTime).toFixed(3)),
-          duration: Math.max(0.5, asset.duration || 5),
-          sourceIn: 0,
-          sourceOut: Math.max(0.5, asset.duration || 5),
-          speed: 1,
-          reversed: false,
-          volume: 1,
-          fadeIn: 0,
-          fadeOut: 0,
-          muted: false,
-          transform: { ...DEFAULT_TRANSFORM },
-          adjustments: { ...DEFAULT_ADJUSTMENTS },
-          bgRemoval: { ...DEFAULT_BG_REMOVAL },
-        };
-        clips.push(clip);
-        lastClipId = clip.id;
+      if (options?.allowAutoCanvasAdapt && !adaptedCanvas && hadNoVisualClips && prev.clips.length === 0) {
+        canvas = inferCanvasFromVisualAsset(asset, canvas);
+        adaptedCanvas = true;
       }
+
+      const mainClips = clips.filter((c) => c.trackId === mainTrack.id);
+      const intendedOnMain =
+        mainClips.length > 0
+          ? Math.max(...mainClips.map((c) => c.startTime + c.duration))
+          : 0;
+      const dur = Math.max(0.5, asset.duration || 5);
+      const snap = attachClipLeftBoundary({
+        clips,
+        tracks,
+        targetTrackId: mainTrack.id,
+        intendedStartTime: intendedOnMain,
+        clipDuration: dur,
+        snapEnabled: true,
+        zoomPxPerSec,
+        mode: 'drop',
+      });
+      const clip = buildClipFromAsset(asset, mainTrack.id, snap.startTime);
+      clips = resolveTrackOverlapsAfterPlacement([...clips, clip], mainTrack.id, clip.id);
+      clips = compactVisualTrackClips(clips, tracks, mainTrack.id);
+      lastClipId = clip.id;
     }
   }
+
+  tracks = sortTracksTopToBottom(tracks);
 
   const nextAssets = [...prev.assets, ...newAssets];
   const nextThumb =
@@ -279,74 +444,166 @@ export function placeImportedAssetsOnProject(
 }
 
 /**
- * Places an existing media library asset onto the timeline.
+ * Places an existing media library asset onto a specific track and timeline position,
+ * enforcing magnetic left-side attachment for both videos and pictures on visual tracks.
  */
-export function placeExistingAssetOnTimeline(
+export function placeAssetAtTrackPosition(
   prev: StudioProject,
   asset: MediaAsset,
-  asOverlay: boolean,
-  playheadTime: number
-): { nextProject: StudioProject; clipId: string } {
-  let tracks = [...prev.tracks];
-  let targetTrack: Track | undefined;
-  let startAt = Math.max(0, playheadTime);
+  targetTrackId: string,
+  intendedStartTime: number,
+  options?: { snapEnabled?: boolean; zoomPxPerSec?: number; bypassSnap?: boolean }
+): { nextProject: StudioProject; clipId: string } | null {
+  const track = prev.tracks.find((t) => t.id === targetTrackId);
+  if (!track || track.locked) return null;
 
-  if (asset.type === 'audio') {
-    const created = createAutoTrack(tracks, 'audio');
-    tracks = created.tracks;
-    targetTrack = created.track;
-  } else {
-    const mainTrack = tracks.find((t) => t.type === 'video' && !t.locked);
-    if (!mainTrack) {
-      const created = createAutoTrack(tracks, 'main');
-      tracks = created.tracks;
-      targetTrack = created.track;
-      startAt = 0;
-    } else if (asOverlay) {
-      const created = createAutoTrack(tracks, 'overlay');
-      tracks = created.tracks;
-      targetTrack = created.track;
-    } else {
-      targetTrack = mainTrack;
-      const existingOnMain = prev.clips.filter((c) => c.trackId === mainTrack.id);
-      startAt =
-        existingOnMain.length > 0
-          ? Math.max(...existingOnMain.map((c) => c.startTime + c.duration))
-          : 0;
-    }
+  const trackIsAudio = normalizeTrackCategory(track.type) === 'audio';
+  if ((asset.type === 'audio') !== trackIsAudio) return null;
+
+  const dur = Math.max(0.5, asset.duration || 5);
+  const snap = attachClipLeftBoundary({
+    clips: prev.clips,
+    tracks: prev.tracks,
+    targetTrackId: track.id,
+    intendedStartTime,
+    clipDuration: dur,
+    snapEnabled: true,
+    zoomPxPerSec: options?.zoomPxPerSec ?? 60,
+    mode: 'drop',
+  });
+
+  const newClip = buildClipFromAsset(asset, track.id, snap.startTime);
+  let nextClips = [...prev.clips, newClip];
+  if (!trackIsAudio) {
+    nextClips = resolveTrackOverlapsAfterPlacement(nextClips, track.id, newClip.id);
+    nextClips = compactVisualTrackClips(nextClips, prev.tracks, track.id);
   }
-
-  const newClip: TimelineClip = {
-    id: makeId('clip'),
-    trackId: targetTrack.id,
-    assetId: asset.id,
-    name: asset.name,
-    startTime: Number(startAt.toFixed(3)),
-    duration: Math.max(0.5, asset.duration || 5),
-    sourceIn: 0,
-    sourceOut: Math.max(0.5, asset.duration || 5),
-    speed: 1,
-    reversed: false,
-    volume: 1,
-    fadeIn: 0,
-    fadeOut: 0,
-    muted: false,
-    transform: { ...DEFAULT_TRANSFORM },
-    adjustments: { ...DEFAULT_ADJUSTMENTS },
-    bgRemoval: { ...DEFAULT_BG_REMOVAL },
-  };
 
   return {
     nextProject: {
       ...prev,
-      tracks,
-      clips: [...prev.clips, newClip],
+      tracks: sortTracksTopToBottom(prev.tracks),
+      clips: nextClips,
     },
     clipId: newClip.id,
   };
 }
 
-export function normalizeTrackCategory(type: TrackType): 'video' | 'overlay' | 'audio' {
-  if (type === 'voiceover') return 'audio';
-  return type;
+/**
+ * Places an existing media library asset onto the timeline:
+ * - Ensures Main Track + single Overlay 1 exist for visual footage (never auto-creating Overlay 2+).
+ * - Adds visual clips to Main Track (or existing Overlay 1 if asOverlay=true) with magnetic attachment.
+ */
+export function placeExistingAssetOnTimeline(
+  prev: StudioProject,
+  asset: MediaAsset,
+  asOverlay: boolean,
+  playheadTime: number,
+  options?: { targetTrackId?: string; snapEnabled?: boolean; zoomPxPerSec?: number }
+): { nextProject: StudioProject; clipId: string } {
+  let tracks = [...prev.tracks];
+  let targetTrack: Track | undefined;
+  let startAt = Math.max(0, playheadTime);
+  const dur = Math.max(0.5, asset.duration || 5);
+  const zoomPxPerSec = options?.zoomPxPerSec ?? 60;
+
+  if (asset.type === 'audio') {
+    const requestedAudio = options?.targetTrackId
+      ? tracks.find(
+          (t) =>
+            t.id === options.targetTrackId &&
+            !t.locked &&
+            normalizeTrackCategory(t.type) === 'audio'
+        )
+      : undefined;
+    if (requestedAudio) {
+      targetTrack = requestedAudio;
+    } else {
+      const existingEmptyAudio = tracks.find(
+        (t) =>
+          normalizeTrackCategory(t.type) === 'audio' &&
+          !t.locked &&
+          !prev.clips.some((c) => c.trackId === t.id)
+      );
+      if (existingEmptyAudio) {
+        targetTrack = existingEmptyAudio;
+      } else {
+        const created = createAutoTrack(tracks, 'audio');
+        tracks = created.tracks;
+        targetTrack = created.track;
+      }
+    }
+  } else {
+    const ensured = ensureMainAndPrimaryOverlay(tracks);
+    tracks = ensured.tracks;
+
+    if (asOverlay) {
+      const requestedOverlay = options?.targetTrackId
+        ? tracks.find((t) => t.id === options.targetTrackId && !t.locked && t.type === 'overlay')
+        : undefined;
+      targetTrack = requestedOverlay ?? ensured.overlay1Track;
+
+      const existingOnOverlay = prev.clips.filter((c) => c.trackId === targetTrack!.id);
+      const intended =
+        existingOnOverlay.length > 0
+          ? Math.max(...existingOnOverlay.map((c) => c.startTime + c.duration), startAt)
+          : startAt;
+      const snap = attachClipLeftBoundary({
+        clips: prev.clips,
+        tracks,
+        targetTrackId: targetTrack.id,
+        intendedStartTime: intended,
+        clipDuration: dur,
+        snapEnabled: true,
+        zoomPxPerSec,
+        mode: 'drop',
+      });
+      startAt = snap.startTime;
+    } else {
+      const requestedVisual = options?.targetTrackId
+        ? tracks.find(
+            (t) =>
+              t.id === options.targetTrackId &&
+              !t.locked &&
+              normalizeTrackCategory(t.type) !== 'audio'
+          )
+        : undefined;
+      targetTrack = requestedVisual ?? ensured.mainTrack;
+
+      const existingOnTrack = prev.clips.filter((c) => c.trackId === targetTrack!.id);
+      const intended =
+        existingOnTrack.length > 0
+          ? Math.max(...existingOnTrack.map((c) => c.startTime + c.duration))
+          : 0;
+      const snap = attachClipLeftBoundary({
+        clips: prev.clips,
+        tracks,
+        targetTrackId: targetTrack.id,
+        intendedStartTime: intended,
+        clipDuration: dur,
+        snapEnabled: true,
+        zoomPxPerSec,
+        mode: 'drop',
+      });
+      startAt = snap.startTime;
+    }
+  }
+
+  tracks = sortTracksTopToBottom(tracks);
+
+  const newClip = buildClipFromAsset(asset, targetTrack.id, startAt);
+  let nextClips = [...prev.clips, newClip];
+  if (normalizeTrackCategory(targetTrack.type) !== 'audio') {
+    nextClips = resolveTrackOverlapsAfterPlacement(nextClips, targetTrack.id, newClip.id);
+    nextClips = compactVisualTrackClips(nextClips, tracks, targetTrack.id);
+  }
+
+  return {
+    nextProject: {
+      ...prev,
+      tracks,
+      clips: nextClips,
+    },
+    clipId: newClip.id,
+  };
 }

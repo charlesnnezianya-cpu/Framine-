@@ -5,10 +5,13 @@ import {
   HslColorBand,
   StudioProject,
   TimelineClip,
+  TimelineEffect,
 } from '../types/studio';
 import { segmentationService } from './segmentation';
 import { FILTERS_BY_ID } from '../data/filtersCatalog';
 import { BUILT_IN_COLOR_PRESETS } from '../utils/presets';
+import { detectTrackTransitionBoundaries } from '../utils/timelineMagnetic';
+import { toolConfigManager } from './toolRegistry/toolConfigManager';
 
 export interface LoadedMediaMap {
   videos: Map<string, HTMLVideoElement>;
@@ -20,6 +23,8 @@ export interface LoadedMediaMap {
 const offscreenClipCanvas = document.createElement('canvas');
 const bloomCanvas = document.createElement('canvas');
 const grainPatternCanvas = document.createElement('canvas');
+const transitionLeftCanvas = document.createElement('canvas');
+const transitionRightCanvas = document.createElement('canvas');
 let grainSeeded = false;
 
 const HSL_BAND_CENTERS: Record<HslColorBand, number> = {
@@ -229,7 +234,7 @@ function resolveEffectiveAdjustments(adj: ColorAdjustments): ColorAdjustments {
   };
 }
 
-function buildCssFilter(adj: ColorAdjustments): string {
+function buildCssFilter(adj: ColorAdjustments, extraBlur = 0): string {
   const lightness = adj.lightness ?? 0;
   const definition = adj.definition ?? 0;
   const dehaze = adj.dehaze ?? 0;
@@ -241,7 +246,7 @@ function buildCssFilter(adj: ColorAdjustments): string {
   const saturate = Math.max(0, 1 + adj.saturation / 100 + colorIntensity / 120);
   const sepia = adj.temperature > 0 ? (adj.temperature / 100) * 0.35 : 0;
   const hueRotate = adj.tint * 0.45 + (adj.temperature < 0 ? adj.temperature * 0.25 : 0) + hue;
-  const blur = adj.blur > 0 ? (adj.blur / 100) * 8 : 0;
+  const blur = (adj.blur > 0 ? (adj.blur / 100) * 8 : 0) + extraBlur;
 
   const filters = [
     `brightness(${Math.max(0.1, brightness).toFixed(3)})`,
@@ -727,6 +732,183 @@ export interface RenderFrameOptions {
   transparentCanvas?: boolean;
 }
 
+function applyEasing(t: number, easing?: string): number {
+  const x = Math.max(0, Math.min(1, t));
+  switch (easing) {
+    case 'linear':
+      return x;
+    case 'ease-in':
+      return x * x;
+    case 'ease-out':
+      return 1 - (1 - x) * (1 - x);
+    case 'ease-in-out':
+    default:
+      return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2;
+  }
+}
+
+function renderActiveBoundaryTransition(
+  ctx: CanvasRenderingContext2D,
+  W: number,
+  H: number,
+  project: StudioProject,
+  leftClip: TimelineClip,
+  rightClip: TimelineClip,
+  isOverlayTrack: boolean,
+  mediaMap: LoadedMediaMap,
+  compareSplitX: number | null,
+  transitionId: string,
+  progress: number,
+  intensityPct: number,
+  direction: 'left' | 'right' | 'up' | 'down'
+) {
+  if (transitionLeftCanvas.width !== W || transitionLeftCanvas.height !== H) {
+    transitionLeftCanvas.width = W;
+    transitionLeftCanvas.height = H;
+  }
+  if (transitionRightCanvas.width !== W || transitionRightCanvas.height !== H) {
+    transitionRightCanvas.width = W;
+    transitionRightCanvas.height = H;
+  }
+
+  const lctx = transitionLeftCanvas.getContext('2d');
+  const rctx = transitionRightCanvas.getContext('2d');
+  if (!lctx || !rctx) {
+    drawClipLayer(ctx, W, H, project, progress < 0.5 ? leftClip : rightClip, isOverlayTrack, mediaMap, compareSplitX);
+    return;
+  }
+
+  lctx.clearRect(0, 0, W, H);
+  rctx.clearRect(0, 0, W, H);
+  drawClipLayer(lctx, W, H, project, leftClip, isOverlayTrack, mediaMap, compareSplitX);
+  drawClipLayer(rctx, W, H, project, rightClip, isOverlayTrack, mediaMap, compareSplitX);
+
+  const p = Math.max(0, Math.min(1, progress));
+  const intensity = Math.max(0.1, Math.min(1, intensityPct / 100));
+  const id = transitionId.toLowerCase();
+
+  ctx.save();
+
+  if (id.includes('black')) {
+    if (p < 0.5) {
+      const a = 1 - p * 2;
+      ctx.drawImage(transitionLeftCanvas, 0, 0);
+      ctx.fillStyle = `rgba(0,0,0,${((1 - a) * intensity).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      const a = (p - 0.5) * 2;
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = a;
+      ctx.drawImage(transitionRightCanvas, 0, 0);
+    }
+  } else if (id.includes('white') || id.includes('flash') || id.includes('lens-flare')) {
+    if (p < 0.5) {
+      ctx.drawImage(transitionLeftCanvas, 0, 0);
+      ctx.fillStyle = `rgba(255,255,255,${(p * 2 * intensity * 0.92).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    } else {
+      ctx.drawImage(transitionRightCanvas, 0, 0);
+      ctx.fillStyle = `rgba(255,255,255,${((1 - (p - 0.5) * 2) * intensity * 0.92).toFixed(3)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+  } else if (id.includes('slide') || id.includes('push') || id.includes('pan')) {
+    const dir = id.includes('right')
+      ? 'right'
+      : id.includes('up')
+      ? 'up'
+      : id.includes('down')
+      ? 'down'
+      : direction || 'left';
+    const dx = dir === 'left' ? -W : dir === 'right' ? W : 0;
+    const dy = dir === 'up' ? -H : dir === 'down' ? H : 0;
+    ctx.drawImage(transitionLeftCanvas, dx * p * (id.includes('push') ? 1 : 0.35), dy * p * (id.includes('push') ? 1 : 0.35));
+    ctx.drawImage(transitionRightCanvas, -dx * (1 - p), -dy * (1 - p));
+  } else if (id.includes('wipe') || id.includes('mask') || id.includes('reveal')) {
+    ctx.drawImage(transitionLeftCanvas, 0, 0);
+    ctx.save();
+    ctx.beginPath();
+    if (id.includes('circle')) {
+      const maxR = Math.hypot(W, H) * 0.6;
+      ctx.arc(W / 2, H / 2, maxR * p, 0, Math.PI * 2);
+    } else if (id.includes('clock')) {
+      const maxR = Math.hypot(W, H);
+      ctx.moveTo(W / 2, H / 2);
+      ctx.arc(W / 2, H / 2, maxR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * p);
+      ctx.closePath();
+    } else if (id.includes('vertical') || direction === 'up' || direction === 'down') {
+      ctx.rect(0, direction === 'up' ? H * (1 - p) : 0, W, H * p);
+    } else {
+      ctx.rect(direction === 'right' ? W * (1 - p) : 0, 0, W * p, H);
+    }
+    ctx.clip();
+    ctx.drawImage(transitionRightCanvas, 0, 0);
+    ctx.restore();
+  } else if (id.includes('zoom')) {
+    const zoomOut = id.includes('zoom-out');
+    const sL = zoomOut ? 1 - 0.35 * p * intensity : 1 + 0.55 * p * intensity;
+    const sR = zoomOut ? 1 + 0.4 * (1 - p) * intensity : 0.65 + 0.35 * p;
+    ctx.save();
+    ctx.globalAlpha = 1 - p;
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(sL, sL);
+    ctx.drawImage(transitionLeftCanvas, -W / 2, -H / 2);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = p;
+    ctx.translate(W / 2, H / 2);
+    ctx.scale(sR, sR);
+    ctx.drawImage(transitionRightCanvas, -W / 2, -H / 2);
+    ctx.restore();
+  } else if (id.includes('spin') || id.includes('swirl') || id.includes('flip')) {
+    const angle = (p < 0.5 ? p : p - 1) * Math.PI * 0.65 * intensity;
+    const srcCanvas = p < 0.5 ? transitionLeftCanvas : transitionRightCanvas;
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(angle);
+    const scale = 1 + Math.sin(p * Math.PI) * 0.2;
+    ctx.scale(scale, scale);
+    ctx.drawImage(srcCanvas, -W / 2, -H / 2);
+    ctx.restore();
+  } else if (id.includes('glitch') || id.includes('rgb') || id.includes('scanline')) {
+    ctx.drawImage(transitionLeftCanvas, 0, 0);
+    ctx.globalAlpha = p;
+    ctx.drawImage(transitionRightCanvas, 0, 0);
+    const jitter = Math.sin(p * Math.PI) * 18 * intensity;
+    if (jitter > 1) {
+      const sliceH = Math.max(12, Math.round(H * 0.14));
+      for (let y = 0; y < H; y += sliceH * 2) {
+        const offset = ((y % 3) - 1) * jitter;
+        ctx.drawImage(
+          p < 0.5 ? transitionLeftCanvas : transitionRightCanvas,
+          0,
+          y,
+          W,
+          sliceH,
+          offset,
+          y,
+          W,
+          sliceH
+        );
+      }
+    }
+  } else {
+    // Smooth Cross Dissolve / Blur Dissolve / Film Burn / Luma Fade
+    const blurPeak = id.includes('blur') ? Math.sin(p * Math.PI) * 8 * intensity : 0;
+    ctx.save();
+    if (blurPeak > 0.2) ctx.filter = `blur(${blurPeak.toFixed(1)}px)`;
+    ctx.globalAlpha = 1 - p;
+    ctx.drawImage(transitionLeftCanvas, 0, 0);
+    ctx.globalAlpha = p;
+    ctx.drawImage(transitionRightCanvas, 0, 0);
+    ctx.filter = 'none';
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 export function renderCompositeFrame(opts: RenderFrameOptions) {
   const {
     project,
@@ -746,23 +928,91 @@ export function renderCompositeFrame(opts: RenderFrameOptions) {
     ctx.fillRect(0, 0, W, H);
   }
 
-  // Order tracks bottom-to-top: video tracks first (lower index in UI is bottom or reverse)
-  // In tracks array, index 0 = top overlay, last video track = bottom base layer.
-  const visualTracks = project.tracks
-    .filter((t) => (t.type === 'video' || t.type === 'overlay') && !t.hidden)
-    .slice()
-    .reverse();
+  // Order tracks bottom-to-top: base Main Track ('video') first, then Overlays ('overlay') in ascending order (Overlay 1, Overlay 2, ...)
+  const visibleVisualTracks = project.tracks.filter(
+    (t) => (t.type === 'video' || t.type === 'overlay') && !t.hidden
+  );
+  const baseTracks = visibleVisualTracks.filter((t) => t.type === 'video');
+  const overlayTracks = visibleVisualTracks.filter((t) => t.type === 'overlay').slice().reverse();
+  const orderedVisualTracks = [...baseTracks, ...overlayTracks];
 
-  for (const track of visualTracks) {
+  const boundariesByTrack = detectTrackTransitionBoundaries(
+    orderedVisualTracks,
+    project.clips,
+    project.transitions
+  );
+
+  for (const track of orderedVisualTracks) {
+    const trackBoundaries = boundariesByTrack[track.id] ?? [];
+    let activeTransitionRendered = false;
+    const suppressedClipIds = new Set<string>();
+
+    for (const b of trackBoundaries) {
+      if (!b.hasTransition || !b.transitionData) continue;
+      const maxHalf = Math.min(b.leftClip.duration * 0.49, b.rightClip.duration * 0.49);
+      const halfDur = Math.min(b.transitionData.duration / 2, maxHalf);
+      if (halfDur <= 0.02) continue;
+
+      const tStart = b.boundaryTime - halfDur;
+      const tEnd = b.boundaryTime + halfDur;
+      if (currentTime >= tStart && currentTime <= tEnd) {
+        const rawProgress = (currentTime - tStart) / Math.max(0.001, tEnd - tStart);
+        const eased = applyEasing(rawProgress, b.transitionData.easing);
+        renderActiveBoundaryTransition(
+          ctx,
+          W,
+          H,
+          project,
+          b.leftClip,
+          b.rightClip,
+          track.type === 'overlay',
+          mediaMap,
+          compareSplitX,
+          b.transitionData.transitionId,
+          eased,
+          b.transitionData.intensity ?? 75,
+          b.transitionData.direction ?? 'left'
+        );
+        suppressedClipIds.add(b.leftClip.id);
+        suppressedClipIds.add(b.rightClip.id);
+        activeTransitionRendered = true;
+        break;
+      }
+    }
+
+    const activeTrackEffects = (project.effects || []).filter(
+      (eff) =>
+        eff.enabled &&
+        eff.targetTrackId === track.id &&
+        currentTime >= eff.startTime &&
+        currentTime < eff.startTime + eff.duration
+    );
+
     const activeClips = project.clips.filter(
       (c) =>
         c.trackId === track.id &&
+        !suppressedClipIds.has(c.id) &&
         currentTime >= c.startTime &&
         currentTime < c.startTime + c.duration
     );
 
     for (const clip of activeClips) {
-      drawClipLayer(ctx, W, H, project, clip, track.type === 'overlay', mediaMap, compareSplitX);
+      drawClipLayer(
+        ctx,
+        W,
+        H,
+        project,
+        clip,
+        track.type === 'overlay',
+        mediaMap,
+        compareSplitX,
+        activeTrackEffects,
+        currentTime
+      );
+    }
+
+    if (activeTransitionRendered) {
+      continue;
     }
   }
 
@@ -792,7 +1042,9 @@ function drawClipLayer(
   clip: TimelineClip,
   isOverlayTrack: boolean,
   mediaMap: LoadedMediaMap,
-  compareSplitX: number | null
+  compareSplitX: number | null,
+  activeTrackEffects?: TimelineEffect[],
+  currentTime = 0
 ) {
   const src = resolveDrawableSource(clip.assetId, mediaMap);
   if (!src) return;
@@ -868,11 +1120,32 @@ function drawClipLayer(
     const adj = applyEffects ? resolveEffectiveAdjustments(clip.adjustments) : clip.adjustments;
     const usePixelPass = applyEffects && needsPixelGrading(adj);
 
+    // Calculate effect modifications for active track effects
+    let effShakeX = 0;
+    let effShakeY = 0;
+    let effExtraBlur = 0;
+    if (applyEffects && activeTrackEffects && activeTrackEffects.length > 0) {
+      for (const eff of activeTrackEffects) {
+        const effParams = toolConfigManager.evaluateTimelineTime(eff.toolInstanceId, currentTime - eff.startTime);
+        if (eff.effectDefinitionId.includes('shake')) {
+          const intensity = effParams.intensity ?? 25;
+          const speed = effParams.speed ?? 50;
+          const freq = (speed / 50) * 8;
+          const mag = (intensity / 100) * (W * 0.03);
+          effShakeX += Math.sin(currentTime * freq * 6.28) * mag;
+          effShakeY += Math.cos(currentTime * freq * 4.15) * mag;
+        }
+        if (eff.effectDefinitionId.includes('blur')) {
+          effExtraBlur += effParams.radius ?? 10;
+        }
+      }
+    }
+
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, clip.transform.opacity));
 
-    const cx = W / 2 + (clip.transform.x / 100) * W;
-    const cy = H / 2 + (clip.transform.y / 100) * H;
+    const cx = W / 2 + (clip.transform.x / 100) * W + effShakeX;
+    const cy = H / 2 + (clip.transform.y / 100) * H + effShakeY;
     ctx.translate(cx, cy);
     ctx.rotate((clip.transform.rotation * Math.PI) / 180);
     ctx.scale(
@@ -893,14 +1166,14 @@ function drawClipLayer(
       const octx = offscreenClipCanvas.getContext('2d', { willReadFrequently: true });
       if (octx) {
         octx.clearRect(0, 0, pw, ph);
-        octx.filter = buildCssFilter(adj);
+        octx.filter = buildCssFilter(adj, effExtraBlur);
         octx.drawImage(drawable, dSx, dSy, dSw, dSh, 0, 0, pw, ph);
         octx.filter = 'none';
         applyPixelGrading(octx, pw, ph, adj);
         ctx.drawImage(offscreenClipCanvas, -fit.drawW / 2, -fit.drawH / 2, fit.drawW, fit.drawH);
       }
     } else {
-      ctx.filter = applyEffects ? buildCssFilter(adj) : 'none';
+      ctx.filter = applyEffects ? buildCssFilter(adj, effExtraBlur) : 'none';
       ctx.drawImage(drawable, dSx, dSy, dSw, dSh, -fit.drawW / 2, -fit.drawH / 2, fit.drawW, fit.drawH);
       ctx.filter = 'none';
     }

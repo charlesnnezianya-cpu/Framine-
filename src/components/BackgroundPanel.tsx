@@ -6,6 +6,7 @@ import {
 } from '../data/backgroundCatalog';
 import { BackgroundRemovalConfig, TimelineClip } from '../types/studio';
 import { BackgroundGifPreview } from './BackgroundGifPreview';
+import { ToolGifGrid, toolGifCardClassName } from './ToolGifGrid';
 
 interface BackgroundPanelProps {
   searchQuery: string;
@@ -257,7 +258,7 @@ export const BackgroundPanel: React.FC<BackgroundPanelProps> = ({
                 {section.title}
               </div>
 
-              <div className="grid grid-cols-4 gap-2">
+              <ToolGifGrid>
                 {filteredTools.map((tool) => {
                   const isSelected = activeBackgroundTool === tool.id;
                   return (
@@ -274,11 +275,7 @@ export const BackgroundPanel: React.FC<BackgroundPanelProps> = ({
                           }));
                         }
                       }}
-                      className={`group flex flex-col p-1.5 rounded-lg border text-left transition-all ${
-                        isSelected
-                          ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50 shadow-sm'
-                          : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                      }`}
+                      className={toolGifCardClassName(isSelected)}
                     >
                       <BackgroundGifPreview
                         toolId={tool.id}
@@ -287,13 +284,13 @@ export const BackgroundPanel: React.FC<BackgroundPanelProps> = ({
                         name={tool.name}
                         isPanelVisible={isPanelVisible}
                       />
-                      <span className="mt-1 text-[10px] font-semibold text-white truncate w-full px-0.5">
+                      <span className="mt-1.5 text-[11px] font-medium leading-tight text-white truncate w-full px-0.5">
                         {tool.name}
                       </span>
                     </button>
                   );
                 })}
-              </div>
+              </ToolGifGrid>
             </div>
           );
         })}

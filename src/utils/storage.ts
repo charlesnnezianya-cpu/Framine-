@@ -153,6 +153,7 @@ export function createBlankProject(
     assets: [],
     tracks: [],
     clips: [],
+    effects: [],
     customPresets: [],
   };
 }

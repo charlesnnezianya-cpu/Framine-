@@ -48,6 +48,35 @@
   background: #2f3b50;
 }
 
+/* Visible, accessible timeline vertical & horizontal scrollbars */
+.timeline-scrollbars {
+  scrollbar-width: thin;
+  scrollbar-color: #334155 #07090d;
+}
+
+.timeline-scrollbars::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+.timeline-scrollbars::-webkit-scrollbar-track {
+  background: #07090d;
+}
+
+.timeline-scrollbars::-webkit-scrollbar-thumb {
+  background: #2b384e;
+  border-radius: 5px;
+  border: 2px solid #07090d;
+}
+
+.timeline-scrollbars::-webkit-scrollbar-thumb:hover {
+  background: #38bdf8;
+}
+
+.timeline-scrollbars::-webkit-scrollbar-corner {
+  background: #07090d;
+}
+
 /* Transparency checkerboard for background removal preview */
 .checkerboard-bg {
   background-color: #0a0c11;

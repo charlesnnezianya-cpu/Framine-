@@ -9,12 +9,15 @@ import {
 import { BUILT_IN_COLOR_PRESETS } from '../utils/presets';
 import { ColorAdjustments, TimelineClip } from '../types/studio';
 import { FilterGifPreview } from './FilterGifPreview';
+import { ToolGifGrid, toolGifCardClassName } from './ToolGifGrid';
 
 interface FiltersLibraryProps {
   searchQuery: string;
   selectedClip: TimelineClip | null;
   isAudioOnly: boolean;
   onPatchAdjustments: (patch: Partial<ColorAdjustments>, recordHistory?: boolean) => void;
+  onApplyToAllClips?: (patch: Partial<ColorAdjustments>) => void;
+  eligibleClipCount?: number;
   isPanelVisible: boolean;
   scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
 }
@@ -29,12 +32,15 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
   selectedClip,
   isAudioOnly,
   onPatchAdjustments,
+  onApplyToAllClips,
+  eligibleClipCount = 0,
   isPanelVisible,
   scrollContainerRef,
 }) => {
   const [activeCategoryId, setActiveCategoryId] = useState<FilterCategoryId | null>(null);
   const [skipFilterInCategory, setSkipFilterInCategory] = useState(false);
   const [noClipNotice, setNoClipNotice] = useState(false);
+  const [showApplyAllConfirm, setShowApplyAllConfirm] = useState(false);
 
   const savedMainScrollTopRef = useRef<number>(0);
   const pendingScrollActionRef = useRef<
@@ -240,15 +246,56 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                 </>
               )}
             </div>
-            <button
-              type="button"
-              onClick={handleResetFilter}
-              className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white whitespace-nowrap shrink-0 px-2 py-0.5 rounded bg-[#111927] hover:bg-[#192438] border border-[#1F2C42] transition-colors"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset Filter</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onApplyToAllClips && eligibleClipCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setShowApplyAllConfirm((v) => !v)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#38BDF8] hover:text-[#7DD3FC] whitespace-nowrap px-2 py-0.5 rounded bg-[#101E30] hover:bg-[#142640] border border-[#1E395E] transition-colors"
+                >
+                  Apply to All ({eligibleClipCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleResetFilter}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white whitespace-nowrap px-2 py-0.5 rounded bg-[#111927] hover:bg-[#192438] border border-[#1F2C42] transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Filter</span>
+              </button>
+            </div>
           </div>
+
+          {showApplyAllConfirm && (
+            <div className="p-2 rounded bg-[#070D18] border border-[#1D3558] space-y-1.5">
+              <p className="text-[11px] text-slate-200">
+                Apply this filter to all {eligibleClipCount} video & image clips across all visual tracks?
+              </p>
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowApplyAllConfirm(false)}
+                  className="px-2 py-0.5 rounded text-[10px] text-slate-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onApplyToAllClips?.({
+                      presetId: activePresetId,
+                      filterIntensity: activeFilterIntensity,
+                    });
+                    setShowApplyAllConfirm(false);
+                  }}
+                  className="px-2.5 py-0.5 rounded text-[10px] bg-[#1D9BF0] text-black font-semibold hover:bg-[#38BDF8]"
+                >
+                  Confirm Apply to All
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="space-y-1">
             <div className="flex items-center justify-between text-[11px]">
@@ -342,7 +389,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+                <ToolGifGrid>
                   {globalFilterMatches.map(({ filter, categoryTitle }) => {
                     const isSelected = activePresetId === filter.id;
                     return (
@@ -351,11 +398,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                         type="button"
                         onClick={() => handleSelectSearchResult(filter)}
                         title={`${filter.name} (${categoryTitle})`}
-                        className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                          isSelected
-                            ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/40'
-                            : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                        }`}
+                        className={toolGifCardClassName(isSelected)}
                       >
                         <FilterGifPreview
                           filterId={filter.id}
@@ -377,7 +420,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                       </button>
                     );
                   })}
-                </div>
+                </ToolGifGrid>
               )}
             </div>
           </div>
@@ -409,7 +452,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
             </div>
           </div>
 
-          {/* Responsive horizontal GIF grid (~6-7 per row on wider panels, wrapping naturally) */}
+          {/* Four-column animated GIF grid for individual filters */}
           {activeCategoryFilters.length === 0 ? (
             <div className="py-6 text-center">
               <p className="text-xs text-slate-400">
@@ -417,7 +460,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+            <ToolGifGrid>
               {activeCategoryFilters.map((filter) => {
                 const isSelected = activePresetId === filter.id;
                 return (
@@ -429,11 +472,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                     type="button"
                     onClick={() => applyFilterSelection(filter.id, true)}
                     title={filter.name}
-                    className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                      isSelected
-                        ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/50'
-                        : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                    }`}
+                    className={toolGifCardClassName(isSelected)}
                   >
                     <FilterGifPreview
                       filterId={filter.id}
@@ -452,7 +491,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                   </button>
                 );
               })}
-            </div>
+            </ToolGifGrid>
           )}
 
           {/* Cross-category matches when searching while inside an individual category */}
@@ -463,7 +502,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                   Matches in Other Categories
                 </span>
               </div>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(84px,1fr))] xl:grid-cols-[repeat(auto-fill,minmax(88px,1fr))] 2xl:grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-1.5 w-full">
+              <ToolGifGrid>
                 {otherCategoryMatches.map(({ filter, categoryTitle }) => {
                   const isSelected = activePresetId === filter.id;
                   return (
@@ -472,11 +511,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                       type="button"
                       onClick={() => handleSelectSearchResult(filter)}
                       title={`${filter.name} (${categoryTitle})`}
-                      className={`group flex flex-col w-full p-1 rounded-md border text-left transition-colors min-w-0 overflow-hidden focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#38BDF8] ${
-                        isSelected
-                          ? 'bg-[#0F1B2D] border-[#38BDF8] ring-1 ring-[#38BDF8]/40'
-                          : 'bg-[#0D121B] hover:bg-[#131B2A] border-[#1A2230] hover:border-[#38BDF8]/50'
-                      }`}
+                      className={toolGifCardClassName(isSelected)}
                     >
                       <FilterGifPreview
                         filterId={filter.id}
@@ -498,7 +533,7 @@ export const FiltersLibrary: React.FC<FiltersLibraryProps> = ({
                     </button>
                   );
                 })}
-              </div>
+              </ToolGifGrid>
             </div>
           )}
         </section>

@@ -72,6 +72,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
   const [zoomMode, setZoomMode] = useState<MonitorZoomMode>('fit');
   const [safeGuidesEnabled, setSafeGuidesEnabled] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [videoSeekTick, setVideoSeekTick] = useState(0);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 640,
     height: 360,
@@ -113,6 +114,23 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
       // Fullscreen may be restricted inside sandboxed frames
     }
   };
+
+  // Redraw preview canvas immediately after any asynchronous video seek finishes (e.g. paused scrubbing or speed curve edits)
+  useEffect(() => {
+    const onSeeked = () => {
+      setVideoSeekTick((t) => (t + 1) % 100000);
+    };
+    const attached: HTMLVideoElement[] = [];
+    for (const vid of mediaMap.videos.values()) {
+      vid.addEventListener('seeked', onSeeked);
+      attached.push(vid);
+    }
+    return () => {
+      for (const vid of attached) {
+        vid.removeEventListener('seeked', onSeeked);
+      }
+    };
+  }, [mediaMap, project.assets, project.clips.length]);
 
   // Render preview frame whenever time, project, quality, or media changes
   useEffect(() => {
@@ -161,6 +179,7 @@ export const VideoPreview: React.FC<VideoPreviewProps> = ({
     compareSplitX,
     previewScaleFactor,
     previewQuality,
+    videoSeekTick,
   ]);
 
   const canvasW = Math.max(16, project.canvas.width);
